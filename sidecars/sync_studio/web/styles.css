@@ -1,22 +1,22 @@
 :root {
-  --bg: #11141d;
-  --surface: #181c28;
-  --surface-2: #212738;
-  --border: rgba(148, 163, 184, 0.24);
-  --fg: #f1f5f9;
-  --fg-label: #e2e8f0;
-  --muted: #cbd5e1;
-  --muted-soft: #94a3b8;
-  --accent: #6366f1;
-  --accent-hover: #4f46e5;
-  --accent-fg: #ffffff;
-  --ok: #22c55e;
-  --warn: #f59e0b;
-  --err: #ef4444;
-  --info: #38bdf8;
-  --radius: 10px;
-  --font: "Segoe UI Variable", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
-  --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  --as-bg: #11141d;
+  --as-surface: #181c28;
+  --as-surface-2: #212738;
+  --as-border: rgba(148, 163, 184, 0.26);
+  --as-fg: #f8fafc;
+  --as-fg-label: #e2e8f0;
+  --as-muted: #cbd5e1;
+  --as-muted-soft: #94a3b8;
+  --as-accent: #6366f1;
+  --as-accent-hover: #4f46e5;
+  --as-accent-fg: #ffffff;
+  --as-ok: #22c55e;
+  --as-warn: #f59e0b;
+  --as-err: #ef4444;
+  --as-info: #38bdf8;
+  --as-radius: 10px;
+  --as-font: "Segoe UI Variable", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+  --as-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 }
 
 * {
@@ -26,9 +26,9 @@
 html, body {
   margin: 0;
   padding: 0;
-  background: var(--bg);
-  color: var(--fg);
-  font-family: var(--font);
+  background: var(--as-bg);
+  color: var(--as-fg);
+  font-family: var(--as-font);
   font-size: 13px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
@@ -58,7 +58,7 @@ html, body {
 /* Hero */
 .hero {
   background: linear-gradient(135deg, rgba(99, 102, 241, 0.14), rgba(59, 130, 246, 0.08));
-  border: 1px solid var(--border);
+  border: 1px solid var(--as-border);
   border-radius: 12px;
   padding: 12px;
   display: flex;
@@ -100,7 +100,7 @@ html, body {
 .subtitle {
   margin: 0;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--as-muted);
 }
 
 .health-pill {
@@ -112,7 +112,7 @@ html, body {
   font-size: 11px;
   background: rgba(34, 197, 94, 0.12);
   border: 1px solid rgba(34, 197, 94, 0.28);
-  color: var(--fg);
+  color: var(--as-fg);
   white-space: nowrap;
 }
 
@@ -120,7 +120,7 @@ html, body {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--ok);
+  background: var(--as-ok);
 }
 
 .hero-actions {
@@ -144,7 +144,7 @@ html, body {
 .last-sync {
   margin-left: auto;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--as-muted);
 }
 
 /* Buttons & Inputs */
@@ -169,12 +169,12 @@ html, body {
 }
 
 .btn-primary {
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--as-accent);
+  color: var(--as-accent-fg);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: var(--as-accent-hover);
 }
 
 .btn-sync {
@@ -184,8 +184,8 @@ html, body {
 
 .btn-ghost {
   background: transparent;
-  color: var(--fg);
-  border-color: var(--border);
+  color: var(--as-fg);
+  border-color: var(--as-border);
 }
 
 .btn-ghost:hover:not(:disabled) {
@@ -211,7 +211,7 @@ html, body {
 .btn-icon {
   background: transparent;
   border: none;
-  color: var(--muted);
+  color: var(--as-muted);
   cursor: pointer;
   font-size: 13px;
   padding: 2px 6px;
@@ -235,21 +235,21 @@ html, body {
   width: 100%;
   padding: 7px 9px;
   border-radius: 7px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--as-border);
   background: rgba(15, 23, 42, 0.72);
-  color: var(--fg);
+  color: var(--as-fg);
   font-family: inherit;
   font-size: 12.5px;
   outline: none;
 }
 
 input::placeholder {
-  color: var(--muted-soft);
+  color: var(--as-muted-soft);
   opacity: 1;
 }
 
 .select:focus, input:focus {
-  border-color: var(--accent);
+  border-color: var(--as-accent);
 }
 
 /* Banner */
@@ -257,7 +257,7 @@ input::placeholder {
   padding: 8px 11px;
   border-radius: 8px;
   font-size: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--as-border);
 }
 
 .banner.ok { background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.35); }
@@ -270,16 +270,16 @@ input::placeholder {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 4px;
-  background: var(--surface);
+  background: var(--as-surface);
   padding: 4px;
   border-radius: 9px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--as-border);
 }
 
 .tab {
   border: none;
   background: transparent;
-  color: var(--muted);
+  color: var(--as-muted);
   padding: 6px 4px;
   border-radius: 6px;
   font-family: inherit;
@@ -289,8 +289,8 @@ input::placeholder {
 }
 
 .tab.active {
-  background: var(--surface-2);
-  color: var(--fg);
+  background: var(--as-surface-2);
+  color: var(--as-fg);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
@@ -306,9 +306,9 @@ input::placeholder {
 
 /* Cards */
 .card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  background: var(--as-surface);
+  border: 1px solid var(--as-border);
+  border-radius: var(--as-radius);
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -340,12 +340,12 @@ input::placeholder {
 .hint {
   margin: 0;
   font-size: 11.5px;
-  color: var(--muted);
+  color: var(--as-muted);
 }
 
 .muted {
   font-size: 11.5px;
-  color: var(--muted);
+  color: var(--as-muted);
 }
 
 /* Badges */
@@ -361,7 +361,7 @@ input::placeholder {
 .badge-ok { background: rgba(34, 197, 94, 0.16); color: #86efac; }
 .badge-warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
 .badge-info { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
-.badge-muted { background: rgba(148, 163, 184, 0.16); color: var(--muted); }
+.badge-muted { background: rgba(148, 163, 184, 0.16); color: var(--as-muted); }
 
 /* Module List */
 .module-list {
@@ -376,14 +376,14 @@ input::placeholder {
   gap: 9px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  background: var(--as-surface-2);
+  border: 1px solid var(--as-border);
   cursor: pointer;
 }
 
 .module-item input[type="checkbox"] {
   margin-top: 3px;
-  accent-color: var(--accent);
+  accent-color: var(--as-accent);
 }
 
 .module-body {
@@ -405,13 +405,13 @@ input::placeholder {
 
 .module-meta {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--as-muted);
   white-space: nowrap;
 }
 
 .module-desc {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--as-muted);
   margin-top: 2px;
 }
 
@@ -423,8 +423,8 @@ input::placeholder {
 }
 
 .stat-box {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  background: var(--as-surface-2);
+  border: 1px solid var(--as-border);
   border-radius: 8px;
   padding: 7px 8px;
   text-align: center;
@@ -437,7 +437,7 @@ input::placeholder {
 
 .stat-label {
   font-size: 10.5px;
-  color: var(--muted);
+  color: var(--as-muted);
 }
 
 .action-list {
@@ -454,12 +454,12 @@ input::placeholder {
   gap: 7px;
   padding: 5px 8px;
   border-radius: 6px;
-  background: var(--surface-2);
+  background: var(--as-surface-2);
   font-size: 11.5px;
 }
 
 .action-path {
-  font-family: var(--mono);
+  font-family: var(--as-mono);
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -478,7 +478,7 @@ input::placeholder {
   border: 1px solid rgba(245, 158, 11, 0.35);
   border-radius: 8px;
   padding: 8px;
-  background: var(--surface);
+  background: var(--as-surface);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -491,11 +491,11 @@ input::placeholder {
 }
 
 .preview-box {
-  background: var(--bg);
-  border: 1px solid var(--border);
+  background: var(--as-bg);
+  border: 1px solid var(--as-border);
   border-radius: 6px;
   padding: 6px;
-  font-family: var(--mono);
+  font-family: var(--as-mono);
   font-size: 10.5px;
   max-height: 110px;
   overflow: auto;
@@ -511,9 +511,9 @@ input::placeholder {
 }
 
 .pill {
-  border: 1px solid var(--border);
+  border: 1px solid var(--as-border);
   background: transparent;
-  color: var(--muted);
+  color: var(--as-muted);
   border-radius: 7px;
   padding: 6px 4px;
   font-family: inherit;
@@ -524,8 +524,8 @@ input::placeholder {
 
 .pill.active {
   background: rgba(99, 102, 241, 0.2);
-  border-color: var(--accent);
-  color: var(--fg);
+  border-color: var(--as-accent);
+  color: var(--as-fg);
 }
 
 .transport-form {
@@ -542,7 +542,7 @@ input::placeholder {
 
 .field > span, .field-label {
   font-size: 12px;
-  color: var(--fg-label);
+  color: var(--as-fg-label);
   font-weight: 600;
 }
 
@@ -561,15 +561,15 @@ input::placeholder {
 .chip {
   padding: 4px 9px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--fg);
+  border: 1px solid var(--as-border);
+  background: var(--as-surface-2);
+  color: var(--as-fg);
   font-size: 11px;
   cursor: pointer;
 }
 
 .chip:hover {
-  border-color: var(--accent);
+  border-color: var(--as-accent);
 }
 
 .profile-list, .rollback-list {
@@ -585,8 +585,8 @@ input::placeholder {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  background: var(--as-surface-2);
+  border: 1px solid var(--as-border);
 }
 
 .profile-info {
@@ -604,8 +604,8 @@ input::placeholder {
 
 .profile-sub {
   font-size: 11px;
-  color: var(--muted);
-  font-family: var(--mono);
+  color: var(--as-muted);
+  font-family: var(--as-mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -633,8 +633,8 @@ input::placeholder {
   margin: 0;
   padding-left: 16px;
   font-size: 11px;
-  color: var(--muted);
-  font-family: var(--mono);
+  color: var(--as-muted);
+  font-family: var(--as-mono);
 }
 
 .log-list {
@@ -643,9 +643,9 @@ input::placeholder {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-family: var(--mono);
+  font-family: var(--as-mono);
   font-size: 11px;
-  color: var(--muted);
+  color: var(--as-muted);
 }
 
 .log-item.warn { color: #fcd34d; }
