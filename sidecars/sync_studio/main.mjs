@@ -118,6 +118,10 @@ export function createSyncController(opts = {}) {
     return {
       status: 200,
       contentType: entry.contentType,
+      headers: {
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        Pragma: 'no-cache',
+      },
       body: fs.readFileSync(abs, 'utf8'),
     };
   };
@@ -447,7 +451,7 @@ export function createDevServer(opts = {}) {
         res.end('Not Found');
         return;
       }
-      res.writeHead(asset.status, { 'Content-Type': asset.contentType });
+      res.writeHead(asset.status, { 'Content-Type': asset.contentType, ...(asset.headers || {}) });
       res.end(asset.body);
       return;
     }
@@ -547,6 +551,7 @@ export async function startManagedSidecar(opts = {}) {
       return new Response(asset?.body || 'Not Found', {
         status: asset?.status || 404,
         contentType: asset?.contentType || 'text/plain',
+        headers: asset?.headers,
       });
     });
   }
