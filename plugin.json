@@ -1,0 +1,12 @@
+{
+  "name": "agy-sync",
+  "displayName": "AGY Sync",
+  "version": "0.1.0",
+  "description": "Zero-token, non-invasive cross-device sync for Antigravity soul memories, plugin configs, and plugin rosters via cloud folders, WebDAV, Git, or portable bundles.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open AGY Sync studio to sync my memories and configs",
+    "Export a portable AGY Sync backup bundle",
+    "Check cross-device plugin differences in AGY Sync"
+  ]
+}

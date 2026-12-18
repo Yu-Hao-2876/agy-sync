@@ -1,0 +1,14 @@
+{
+  "name": "agy-sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-token, non-invasive cross-device sync plugin for Antigravity.",
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "dev": "node sidecars/sync_studio/main.mjs --dev"
+  }
+}

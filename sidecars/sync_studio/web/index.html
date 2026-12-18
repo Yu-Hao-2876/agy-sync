@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AGY Sync Studio</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- Top Hero Bar -->
+    <header class="hero">
+      <div class="hero-top">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 0 0-15.5-6.3L3 8" />
+              <polyline points="3 3 3 8 8 8" />
+              <path d="M3 12a9 9 0 0 0 15.5 6.3L21 16" />
+              <polyline points="21 21 21 16 16 16" />
+            </svg>
+          </div>
+          <div>
+            <h1>AGY Sync</h1>
+            <p class="subtitle">零 Token · 无侵入 · 脱敏跨机同步</p>
+          </div>
+        </div>
+        <div class="health-pill" id="healthPill" title="零常驻 Token / 零宿主篡改 / 进程内存占用">
+          <span class="dot"></span>
+          <span id="healthText">0 Token · 就绪</span>
+        </div>
+      </div>
+
+      <div class="hero-actions">
+        <div class="target-select-wrap">
+          <label for="activeProfileSelect" class="sr-only">当前同步目标</label>
+          <select id="activeProfileSelect" class="select"></select>
+        </div>
+        <button id="btnSyncNow" class="btn btn-primary btn-sync">
+          <span class="sync-spin" id="syncSpinner">⟳</span>
+          <span id="syncBtnLabel">一键同步</span>
+        </button>
+      </div>
+
+      <div class="hero-subactions">
+        <button id="btnPreview" class="btn btn-ghost btn-sm">预览差异</button>
+        <button id="btnPushOnly" class="btn btn-ghost btn-sm">仅上传</button>
+        <button id="btnPullOnly" class="btn btn-ghost btn-sm">仅拉取</button>
+        <button id="btnRefresh" class="btn btn-ghost btn-sm" title="重新扫描本机文件">刷新</button>
+        <span class="last-sync" id="lastSyncInfo">尚未配置同步目标</span>
+      </div>
+    </header>
+
+    <!-- Toast / Inline Alert -->
+    <div id="banner" class="banner hidden" role="status"></div>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="overview">同步总览</button>
+      <button class="tab" data-tab="targets">同步方式</button>
+      <button class="tab" data-tab="plugins">插件对齐</button>
+      <button class="tab" data-tab="safety">安全与回滚</button>
+    </nav>
+
+    <!-- Tab 1: Overview & One-Click Sync -->
+    <main class="content">
+      <section id="tab-overview" class="tab-panel active">
+        <!-- Conflict Resolver Panel (hidden unless conflicts exist) -->
+        <div id="conflictCard" class="card card-warn hidden">
+          <div class="card-head">
+            <h2>需要确认的冲突项</h2>
+            <span class="badge badge-warn" id="conflictCountBadge">0</span>
+          </div>
+          <p class="hint">以下文件在双端均被修改且无法自动合并。请逐项选择保留哪一侧后继续同步：</p>
+          <div id="conflictList" class="conflict-list"></div>
+          <div class="row-end">
+            <button id="btnCancelConflicts" class="btn btn-ghost btn-sm">取消</button>
+            <button id="btnResolveAndSync" class="btn btn-primary btn-sm">应用选择并完成同步</button>
+          </div>
+        </div>
+
+        <!-- Dry-Run / Sync Result Summary -->
+        <div id="planCard" class="card hidden">
+          <div class="card-head">
+            <h2 id="planTitle">差异预览</h2>
+            <button id="btnClosePlan" class="btn-icon" title="收起">✕</button>
+          </div>
+          <div id="planStats" class="stat-grid"></div>
+          <div id="planActionList" class="action-list"></div>
+          <div id="planFooter" class="row-end hidden">
+            <button id="btnApplyPreview" class="btn btn-primary btn-sm">确认执行同步</button>
+          </div>
+        </div>
+
+        <!-- Module Selector -->
+        <div class="card">
+          <div class="card-head">
+            <h2>同步内容模块</h2>
+            <span class="muted" id="moduleTotalInfo">扫描中...</span>
+          </div>
+          <p class="hint">灵魂日记与表情收藏默认启用条目级智能合并，双端同时新增不会互相覆盖。</p>
+          <div id="moduleList" class="module-list"></div>
+        </div>
+
+        <!-- Privacy / Redaction Audit -->
+        <div class="card card-subtle">
+          <div class="card-head">
+            <h2>脱敏防护状态</h2>
+            <span class="badge badge-ok">全程零明文密钥</span>
+          </div>
+          <p class="hint" id="auditSummary">已自动启用路径归一化（{{AGY_HOME}}）与敏感文件/密钥正则拦截，绝不采集主机名、用户名或 API Key。</p>
+          <ul id="auditList" class="audit-list hidden"></ul>
+        </div>
+      </section>
+
+      <!-- Tab 2: Sync Targets (4 Transports) -->
+      <section id="tab-targets" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <h2>已配置的同步目标</h2>
+            <span class="muted" id="profileCountInfo">0 个</span>
+          </div>
+          <div id="savedProfileList" class="profile-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 id="formHeading">添加同步方式</h2>
+            <button id="btnResetForm" class="btn btn-ghost btn-xs hidden">取消编辑</button>
+          </div>
+
+          <div class="transport-pills" id="transportTypeSwitch">
+            <button class="pill active" data-type="folder">本地云盘目录</button>
+            <button class="pill" data-type="webdav">WebDAV 直连</button>
+            <button class="pill" data-type="git">Git 私有仓库</button>
+            <button class="pill" data-type="bundle">便携迁移包</button>
+          </div>
+
+          <!-- Folder Transport Form -->
+          <div id="form-folder" class="transport-form">
+            <p class="hint">最适合普通用户：选择本机已登录的 OneDrive / 坚果云 / iCloud / 百度同步盘目录，点一下同步即由云盘客户端后台秒传多端。</p>
+            <div id="detectedCloudsWrap" class="detected-wrap hidden">
+              <div class="field-label">自动探测到的本机云盘（点选即填）：</div>
+              <div id="detectedClouds" class="chip-row"></div>
+            </div>
+            <label class="field">
+              <span>名称</span>
+              <input id="f_name" type="text" placeholder="例如：我的坚果云同步" />
+            </label>
+            <label class="field">
+              <span>同步文件夹路径</span>
+              <input id="f_dirPath" type="text" placeholder="例如：C:\Users\...\OneDrive" />
+            </label>
+            <label class="field">
+              <span>槽位子目录名</span>
+              <input id="f_slotName" type="text" value="agy-sync-vault" />
+            </label>
+          </div>
+
+          <!-- WebDAV Transport Form -->
+          <div id="form-webdav" class="transport-form hidden">
+            <p class="hint">免装桌面客户端，直连标准 WebDAV 云盘（坚果云 / Alist 挂载阿里·夸克·百度 / Nextcloud / NAS），点一下即可云端拉取上传。</p>
+            <div class="field-label">一键云盘预设：</div>
+            <div id="webdavPresetChips" class="chip-row"></div>
+            <p class="hint preset-hint" id="webdavPresetHint"></p>
+            <label class="field">
+              <span>名称</span>
+              <input id="w_name" type="text" placeholder="例如：坚果云 WebDAV" />
+            </label>
+            <label class="field">
+              <span>WebDAV 服务器地址</span>
+              <input id="w_endpoint" type="url" placeholder="https://dav.jianguoyun.com/dav" />
+            </label>
+            <label class="field">
+              <span>远端目录路径</span>
+              <input id="w_remotePath" type="text" value="/agy-sync" />
+            </label>
+            <div class="grid-2">
+              <label class="field">
+                <span>账号 / 用户名</span>
+                <input id="w_username" type="text" autocomplete="off" />
+              </label>
+              <label class="field">
+                <span>应用专用密码（仅存本机）</span>
+                <input id="w_password" type="password" autocomplete="new-password" placeholder="留空则保持原密码" />
+              </label>
+            </div>
+          </div>
+
+          <!-- Git Transport Form -->
+          <div id="form-git" class="transport-form hidden">
+            <p class="hint">适合使用 GitHub / Gitee / GitCode 私有仓库的用户，采用浅克隆并匿名提交，不把 Token 写入 .git/config。</p>
+            <label class="field">
+              <span>名称</span>
+              <input id="g_name" type="text" placeholder="例如：GitHub 私有记忆库" />
+            </label>
+            <label class="field">
+              <span>仓库地址（建议使用私有仓库）</span>
+              <input id="g_repoUrl" type="text" placeholder="https://github.com/yourname/agy-sync-private.git" />
+            </label>
+            <div class="grid-2">
+              <label class="field">
+                <span>分支</span>
+                <input id="g_branch" type="text" value="main" />
+              </label>
+              <label class="field">
+                <span>认证方式</span>
+                <select id="g_authMode" class="select">
+                  <option value="token">HTTPS Personal Access Token</option>
+                  <option value="ssh">本机 SSH 密钥</option>
+                  <option value="system">系统 Git 凭据管理器</option>
+                </select>
+              </label>
+            </div>
+            <div class="grid-2" id="gitTokenFields">
+              <label class="field">
+                <span>Git 用户名（可选）</span>
+                <input id="g_username" type="text" placeholder="oauth2 或用户名" />
+              </label>
+              <label class="field">
+                <span>Access Token（仅存本机）</span>
+                <input id="g_token" type="password" autocomplete="new-password" placeholder="留空则保持原 Token" />
+              </label>
+            </div>
+          </div>
+
+          <!-- Portable Bundle Panel -->
+          <div id="form-bundle" class="transport-form hidden">
+            <p class="hint">离线零配置兜底：一键导出脱敏标准 `.agysync.zip` 包，换机或传 U 盘后直接拖入智能合并导入。</p>
+            <div class="bundle-actions">
+              <button id="btnExportBundle" class="btn btn-primary">导出脱敏迁移包 (.agysync.zip)</button>
+              <label class="btn btn-ghost file-btn">
+                选择 .agysync.zip 预览并合并导入
+                <input id="bundleFileInput" type="file" accept=".zip,.agysync.zip" hidden />
+              </label>
+            </div>
+            <div id="bundleImportPreview" class="bundle-preview hidden"></div>
+          </div>
+
+          <div class="row-end" id="profileFormActions">
+            <button id="btnTestConn" class="btn btn-ghost btn-sm">测试连通性</button>
+            <button id="btnSaveProfile" class="btn btn-primary btn-sm">保存同步目标</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Plugin Ecosystem Alignment -->
+      <section id="tab-plugins" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <h2>多机插件生态对比</h2>
+            <span class="muted" id="rosterStats">只读检测，不修改 config.json</span>
+          </div>
+          <p class="hint">对比当前电脑与远端记录的已安装插件，识别缺失插件与版本差异；社区插件可复制 GitHub 地址直接在 AGY Market 安装。</p>
+          <div id="rosterContainer"></div>
+        </div>
+      </section>
+
+      <!-- Tab 4: Safety, Settings & Rollback -->
+      <section id="tab-safety" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <h2>匿名身份与路径脱敏设置</h2>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>匿名设备昵称（不采集主机名）</span>
+              <input id="s_deviceLabel" type="text" maxlength="48" />
+            </label>
+            <label class="field">
+              <span>回滚快照保留份数（1-10）</span>
+              <input id="s_maxRollbacks" type="number" min="1" max="10" value="3" />
+            </label>
+          </div>
+          <label class="field">
+            <span>历史旧家目录别名（逗号分隔，自动归一化为 {{AGY_HOME}}）</span>
+            <input id="s_legacyAliases" type="text" placeholder="例如：C:\Users\OldUser, /Users/OldMac" />
+          </label>
+          <div class="row-end">
+            <button id="btnSaveSettings" class="btn btn-primary btn-sm">保存设置</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>差异回滚快照（低占用）</h2>
+            <button id="btnClearRollbacks" class="btn btn-ghost btn-xs">一键清空</button>
+          </div>
+          <p class="hint">每次拉取或合并修改本机文件前，仅增量备份受影响的那几个文件，出错可一键还原。</p>
+          <div id="rollbackList" class="rollback-list"></div>
+        </div>
+
+        <div class="card card-subtle">
+          <div class="card-head">
+            <h2>内存运行记录（不写磁盘日志）</h2>
+          </div>
+          <div id="logList" class="log-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script id="sync-app-script" src="/app.mjs"></script>
+  <script>
+    (function () {
+      setTimeout(function () {
+        if (window.__AGY_SYNC_BOOTED__) return;
+        var el = document.getElementById('banner');
+        if (el) {
+          el.className = 'banner err';
+          el.textContent = '前端脚本未能完成加载，请关闭并重新打开 AGY Sync Studio 面板。';
+          el.classList.remove('hidden');
+        }
+      }, 2000);
+    })();
+  </script>
+</body>
+</html>
