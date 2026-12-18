@@ -262,9 +262,27 @@ test('conversation migration e2e: syncs selected conversation across two machine
       'utf8',
     );
     fs.mkdirSync(path.join(pathsB.configDir, 'projects'), { recursive: true });
+    // Real Antigravity projectResources.resources[].gitFolder.folderUri format + sidecar entry that must be filtered
+    const encodedUriB = pathToFileURL(wsB).href.replace(/^(file:\/\/\/[a-zA-Z]):/, '$1%3A');
     fs.writeFileSync(
       path.join(pathsB.configDir, 'projects', 'proj-b.json'),
-      JSON.stringify({ id: 'proj-b', name: 'DemoRepo', folderUri: pathToFileURL(wsB).href }),
+      JSON.stringify({
+        id: 'proj-b',
+        name: 'DemoRepo',
+        projectResources: {
+          resources: [{ gitFolder: { folderUri: encodedUriB, allowWrite: true } }],
+        },
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(pathsB.configDir, 'projects', 'proj-sidecar.json'),
+      JSON.stringify({
+        id: 'proj-sidecar',
+        name: 'agy-sync/sync_studio',
+        projectResources: {},
+        sidecar: { sidecarId: 'agy-sync/sync_studio' },
+      }),
       'utf8',
     );
 

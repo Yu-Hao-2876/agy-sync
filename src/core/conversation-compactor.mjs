@@ -194,10 +194,11 @@ function uriToFsPath(uri) {
   const trimmed = uri.trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('file://')) {
+    const fixed = trimmed.replace(/^(file:\/\/\/[a-zA-Z])%3A/i, '$1:');
     try {
-      return fileURLToPath(trimmed);
+      return fileURLToPath(fixed);
     } catch {
-      return decodeURIComponent(trimmed.replace(/^file:\/\/\/?/i, ''));
+      return decodeURIComponent(fixed.replace(/^file:\/\/\/?/i, ''));
     }
   }
   return trimmed;

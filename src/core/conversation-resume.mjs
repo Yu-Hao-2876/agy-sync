@@ -9,14 +9,44 @@ import { sanitizeTextSecrets } from './secret-guard.mjs';
 
 function uriToFsPath(uri) {
   if (!uri || typeof uri !== 'string') return '';
-  if (uri.startsWith('file://')) {
+  const trimmed = uri.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('file://')) {
+    // Normalize Windows encoded drive colon (e.g. file:///d%3A/... -> file:///d:/...)
+    const fixed = trimmed.replace(/^(file:\/\/\/[a-zA-Z])%3A/i, '$1:');
     try {
-      return fileURLToPath(uri);
+      return fileURLToPath(fixed);
     } catch {
-      return decodeURIComponent(uri.replace(/^file:\/\/\/?/i, ''));
+      return decodeURIComponent(fixed.replace(/^file:\/\/\/?/i, ''));
     }
   }
-  return uri;
+  return trimmed;
+}
+
+function extractProjectFolderUris(raw) {
+  const uris = [];
+  if (typeof raw?.folderUri === 'string' && raw.folderUri.trim()) {
+    uris.push(raw.folderUri.trim());
+  }
+  if (typeof raw?.workspaceUri === 'string' && raw.workspaceUri.trim()) {
+    uris.push(raw.workspaceUri.trim());
+  }
+  const resources = raw?.projectResources?.resources;
+  if (Array.isArray(resources)) {
+    for (const r of resources) {
+      if (!r || typeof r !== 'object') continue;
+      if (typeof r.folderUri === 'string' && r.folderUri.trim()) {
+        uris.push(r.folderUri.trim());
+      }
+      if (typeof r.gitFolder?.folderUri === 'string' && r.gitFolder.folderUri.trim()) {
+        uris.push(r.gitFolder.folderUri.trim());
+      }
+      if (typeof r.localFolder?.folderUri === 'string' && r.localFolder.folderUri.trim()) {
+        uris.push(r.localFolder.folderUri.trim());
+      }
+    }
+  }
+  return [...new Set(uris)];
 }
 
 function normalizeGitUrlForMatch(url) {
@@ -64,26 +94,32 @@ export function listLocalProjects(paths) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
     const raw = readJsonSafe(path.join(projectsDir, entry.name), null);
     if (!raw || typeof raw !== 'object') continue;
+    // Skip internal plugin sidecar project entries
+    if (raw.sidecar) continue;
+
     const projectId = String(raw.id || raw.projectId || entry.name.replace(/\.json$/, ''));
-    const folderUri = String(raw.folderUri || raw.workspaceUri || '');
-    const folderPath = uriToFsPath(folderUri);
+    const folderUris = extractProjectFolderUris(raw);
+    const folderPath = folderUris[0] ? uriToFsPath(folderUris[0]) : '';
     const name =
       String(raw.name || '').trim() ||
       (folderPath ? path.basename(folderPath.replace(/[\\/]+$/, '')) : projectId);
 
-    // Filter out internal sidecar projects that have no real folderUri
-    if (!folderPath) continue;
+    const exists = folderPath ? fs.existsSync(folderPath) : true;
+    const repoRemoteUrl = folderPath ? readGitRemoteQuick(folderPath) : '';
 
     projects.push({
       projectId,
       name,
       folderPath,
-      exists: fs.existsSync(folderPath),
-      repoRemoteUrl: readGitRemoteQuick(folderPath),
+      exists,
+      repoRemoteUrl,
     });
   }
 
-  projects.sort((a, b) => a.name.localeCompare(b.name));
+  projects.sort((a, b) => {
+    if (a.exists !== b.exists) return a.exists ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
   return projects;
 }
 
