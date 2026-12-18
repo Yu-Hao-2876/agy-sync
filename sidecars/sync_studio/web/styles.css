@@ -349,7 +349,7 @@ input::placeholder {
 /* Tabs */
 .tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
   background: var(--as-surface);
   padding: 4px;
@@ -731,6 +731,77 @@ input::placeholder {
 
 .log-item.warn { color: #fcd34d; }
 .log-item.error { color: #fca5a5; }
+
+/* Conversation Migration */
+.conv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.conv-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--as-surface-2);
+  border: 1px solid var(--as-border);
+}
+
+.conv-row-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.conv-check-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.conv-check-wrap input[type="checkbox"] {
+  margin-top: 3px;
+  accent-color: var(--as-accent);
+}
+
+.conv-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--as-fg);
+  word-break: break-word;
+}
+
+.conv-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--as-muted);
+}
+
+.conv-resume-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.conv-resume-bar .select {
+  flex: 1;
+  min-width: 140px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+.conv-preview-box {
+  max-height: 280px;
+}
 
 /* Auto-Sync Settings Controls */
 .settings-divider {

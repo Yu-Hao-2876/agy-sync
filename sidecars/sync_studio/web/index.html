@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AGY Sync Studio</title>
   <script src="/preload.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=4" />
+  <link rel="stylesheet" href="/styles.css?v=5" />
 </head>
 <body>
   <div class="shell">
@@ -73,6 +73,7 @@
     <!-- Navigation Tabs -->
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="overview">同步总览</button>
+      <button class="tab" data-tab="conversations">对话迁移</button>
       <button class="tab" data-tab="targets">同步方式</button>
       <button class="tab" data-tab="plugins">插件对齐</button>
       <button class="tab" data-tab="safety">安全与回滚</button>
@@ -126,6 +127,61 @@
           </div>
           <p class="hint" id="auditSummary">已自动启用路径归一化（{{AGY_HOME}}）与敏感文件/密钥正则拦截，绝不采集主机名、用户名或 API Key。</p>
           <ul id="auditList" class="audit-list hidden"></ul>
+        </div>
+      </section>
+
+      <!-- Tab 1.5: Conversation Migration & Seamless Handoff -->
+      <section id="tab-conversations" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <h2>Compact 压缩档位（0 LLM 耗费）</h2>
+            <button id="btnConvRefresh" class="btn btn-ghost btn-xs" type="button">刷新列表</button>
+          </div>
+          <p class="hint">流式提炼任务进度、改动文件、关键 Artifacts 与分级对话记忆，自动剔除系统注入与冗长工具日志，单条通常压至 5–30 KB。</p>
+          <div class="grid-2">
+            <label class="field">
+              <span>压缩预算档位</span>
+              <select id="convCompactSelect" class="select">
+                <option value="ultra">超省 Token (~1K)</option>
+                <option value="balanced" selected>均衡推荐 (~2.5K)</option>
+                <option value="detailed">高保真 (~5K)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>筛选本机对话</span>
+              <input id="convSearchInput" type="text" placeholder="按标题或工作区名搜索..." />
+            </label>
+          </div>
+        </div>
+
+        <!-- Preview Drawer Card -->
+        <div id="convPreviewCard" class="card hidden">
+          <div class="card-head">
+            <h2 id="convPreviewTitle">Compact 交接预览</h2>
+            <button id="btnCloseConvPreview" class="btn-icon" title="收起">✕</button>
+          </div>
+          <div id="convPreviewMeta" class="muted"></div>
+          <div id="convPreviewBody" class="preview-box conv-preview-box"></div>
+        </div>
+
+        <!-- Synced Remote Handoffs Ready to Resume -->
+        <div class="card">
+          <div class="card-head">
+            <h2>可接续的跨机对话</h2>
+            <span class="muted" id="syncedConvCount">0 条</span>
+          </div>
+          <p class="hint">同步完成后，来自另一台电脑的对话交接包会出现在这里，支持自动匹配本机同名工作区并一键无缝续聊。</p>
+          <div id="syncedConvList" class="conv-list"></div>
+        </div>
+
+        <!-- Local Conversations to Select for Sync -->
+        <div class="card">
+          <div class="card-head">
+            <h2>勾选本机对话纳入同步</h2>
+            <span class="muted" id="localConvCount">0 条</span>
+          </div>
+          <p class="hint">默认不自动上传旧对话，仅同步你明确勾选的活跃会话；取消勾选后下次同步自动清理远端包。</p>
+          <div id="localConvList" class="conv-list"></div>
         </div>
       </section>
 

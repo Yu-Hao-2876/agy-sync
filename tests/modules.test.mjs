@@ -47,8 +47,8 @@ function makeSandbox(prefix = 'agy-sync-mod-') {
   return { root, ctx: { paths, settings } };
 }
 
-test('registry: registers all 9 modules with valid descriptors and filtering', () => {
-  assert.equal(ALL_MODULES.length, 9);
+test('registry: registers all 10 modules with valid descriptors and filtering', () => {
+  assert.equal(ALL_MODULES.length, 10);
   const ids = ALL_MODULES.map((m) => m.id);
   assert.deepEqual(ids, [
     'soul',
@@ -56,6 +56,7 @@ test('registry: registers all 9 modules with valid descriptors and filtering', (
     'plugin-configs',
     'meme-collection',
     'plugin-roster',
+    'conversations',
     'skills',
     'local-plugins',
     'memewiki-db',
@@ -65,7 +66,7 @@ test('registry: registers all 9 modules with valid descriptors and filtering', (
   const defaults = getEnabledModules();
   assert.deepEqual(
     defaults.map((m) => m.id),
-    ['soul', 'core-rules', 'plugin-configs', 'meme-collection', 'plugin-roster'],
+    ['soul', 'core-rules', 'plugin-configs', 'meme-collection', 'plugin-roster', 'conversations'],
   );
 
   const subset = getEnabledModules(['skills', 'soul']);
@@ -78,7 +79,7 @@ test('registry: registers all 9 modules with valid descriptors and filtering', (
   assert.equal(getModuleById('nonexistent'), null);
 
   const descriptors = listModuleDescriptors();
-  assert.equal(descriptors.length, 9);
+  assert.equal(descriptors.length, 10);
   for (const d of descriptors) {
     assert.equal('collect' in d, false);
     assert.equal(typeof d.id, 'string');

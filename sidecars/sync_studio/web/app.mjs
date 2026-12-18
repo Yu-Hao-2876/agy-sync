@@ -721,7 +721,12 @@ function resetProfileForm() {
 function bindEvents() {
   // Tabs
   document.querySelectorAll('.tab').forEach((btn) => {
-    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    btn.addEventListener('click', () => {
+      switchTab(btn.dataset.tab);
+      if (btn.dataset.tab === 'conversations') {
+        void loadConversationsPanel();
+      }
+    });
   });
 
   // Transport type switch
@@ -980,6 +985,267 @@ function bindEvents() {
     showBanner('info', `已清空 ${res.cleared} 份回滚快照`);
     await refreshBootstrap();
   });
+
+  // Conversation Migration Tab
+  $('btnConvRefresh').addEventListener('click', () => loadConversationsPanel({ force: true }));
+  $('btnCloseConvPreview').addEventListener('click', () => $('convPreviewCard').classList.add('hidden'));
+  $('convSearchInput').addEventListener('input', () => renderConversationsPanel());
+
+  $('convCompactSelect').addEventListener('change', async (e) => {
+    try {
+      const res = await apiPost('/api/conversations/select', {
+        conversationCompactLevel: e.target.value,
+      });
+      if (state.conversationsData) state.conversationsData.compactLevel = e.target.value;
+      if (res.localDirty && state.bootstrap) {
+        state.bootstrap.localDirty = res.localDirty;
+        renderDirtyReminder(res.localDirty, res.settings);
+      }
+      showBanner('ok', `已切换 Compact 压缩档位为 ${e.target.value}`);
+    } catch (err) {
+      showBanner('err', `更新压缩档位失败：${err.message}`);
+    }
+  });
+
+  $('localConvList').addEventListener('change', async (e) => {
+    if (!e.target.matches('input[data-conv-select]')) return;
+    const convId = e.target.dataset.convSelect;
+    const checked = e.target.checked;
+    const current = new Set(state.conversationsData?.selectedConversationIds || []);
+    if (checked) current.add(convId);
+    else current.delete(convId);
+    const nextIds = [...current];
+    try {
+      const res = await apiPost('/api/conversations/select', { selectedConversationIds: nextIds });
+      if (state.conversationsData) {
+        state.conversationsData.selectedConversationIds = nextIds;
+        for (const item of state.conversationsData.localConversations || []) {
+          item.selected = current.has(item.conversationId);
+        }
+      }
+      if (res.localDirty && state.bootstrap) {
+        state.bootstrap.localDirty = res.localDirty;
+        renderDirtyReminder(res.localDirty, res.settings);
+      }
+      showBanner('info', checked ? '已勾选该对话纳入下次同步（点顶部「一键同步」即刻上传）' : '已移出同步列表');
+    } catch (err) {
+      e.target.checked = !checked;
+      showBanner('err', `保存选择失败：${err.message}`);
+    }
+  });
+
+  $('localConvList').addEventListener('click', async (e) => {
+    const previewId = e.target.dataset?.convPreview;
+    if (previewId) {
+      await previewConversationHandoff(previewId, 'local');
+    }
+  });
+
+  $('syncedConvList').addEventListener('click', async (e) => {
+    const previewId = e.target.dataset?.syncedPreview;
+    const resumeId = e.target.dataset?.syncedResume;
+    const copyId = e.target.dataset?.syncedCopy;
+    if (previewId) {
+      await previewConversationHandoff(previewId, 'synced');
+    } else if (resumeId || copyId) {
+      const targetId = resumeId || copyId;
+      const sel = $('syncedConvList').querySelector(`select[data-project-for="${targetId}"]`);
+      const projectId = sel ? sel.value : '';
+      await triggerConversationResume(targetId, {
+        projectId,
+        mode: copyId ? 'copy-only' : 'create',
+      });
+    }
+  });
+}
+
+async function loadConversationsPanel() {
+  try {
+    state.conversationsData = await apiPost('/api/conversations/list', {});
+    renderConversationsPanel();
+  } catch (err) {
+    showBanner('err', `加载对话列表失败：${err.message}`);
+  }
+}
+
+function renderConversationsPanel() {
+  const data = state.conversationsData;
+  if (!data) return;
+
+  $('convCompactSelect').value = data.compactLevel || 'balanced';
+
+  const synced = data.syncedHandoffs || [];
+  const projects = data.localProjects || [];
+  $('syncedConvCount').textContent = `${synced.length} 条`;
+
+  const syncedEl = $('syncedConvList');
+  if (synced.length === 0) {
+    syncedEl.innerHTML = '<p class="hint">暂无已同步的跨机对话交接包。在另一台电脑勾选对话并点击「一键同步」后，在这里即可一键无缝续聊。</p>';
+  } else {
+    syncedEl.innerHTML = synced
+      .map((h) => {
+        const stepBadge =
+          h.stepsTotal > 0 ? `<span class="badge badge-info">进度 ${h.stepsDone}/${h.stepsTotal}</span>` : '';
+        const artBadge =
+          h.artifactNames?.length > 0
+            ? `<span class="badge badge-ok">文档 ${h.artifactNames.length}</span>`
+            : '';
+        const projOptions = [
+          `<option value="">不绑定特定工作区</option>`,
+          ...projects.map((p) => {
+            const isMatched = h.matchedProject?.projectId === p.projectId;
+            const mark = isMatched ? ' [自动匹配]' : '';
+            return `<option value="${escapeHtml(p.projectId)}" ${isMatched ? 'selected' : ''}>${escapeHtml(p.name)}${mark}</option>`;
+          }),
+        ].join('');
+
+        return `
+          <div class="conv-item">
+            <div class="conv-row-top">
+              <div>
+                <div class="conv-title">${escapeHtml(h.title)}</div>
+                <div class="conv-meta">
+                  <span>来源：${escapeHtml(h.sourceDeviceLabel || '设备')}</span>
+                  ${h.projectName ? `<span>工作区：${escapeHtml(h.projectName)}${h.gitBranch ? ` (${escapeHtml(h.gitBranch)})` : ''}</span>` : ''}
+                  <span>~${h.estimatedTokens} Token</span>
+                  <span>${escapeHtml(formatTime(h.exportedAt))}</span>
+                  ${stepBadge}
+                  ${artBadge}
+                </div>
+              </div>
+              <button class="btn btn-ghost btn-xs" data-synced-preview="${escapeHtml(h.conversationId)}">摘要</button>
+            </div>
+            <div class="conv-resume-bar">
+              <select class="select" data-project-for="${escapeHtml(h.conversationId)}">${projOptions}</select>
+              ${
+                data.canCreateConversation
+                  ? `<button class="btn btn-primary btn-xs" data-synced-resume="${escapeHtml(h.conversationId)}">一键无缝续聊</button>`
+                  : ''
+              }
+              <button class="btn btn-ghost btn-xs" data-synced-copy="${escapeHtml(h.conversationId)}">复制交接词</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  const query = ($('convSearchInput')?.value || '').trim().toLowerCase();
+  const locals = (data.localConversations || []).filter((c) => {
+    if (!query) return true;
+    return (
+      String(c.title || '').toLowerCase().includes(query) ||
+      String(c.projectName || '').toLowerCase().includes(query)
+    );
+  });
+  $('localConvCount').textContent = `${locals.length} 条（已选 ${(data.selectedConversationIds || []).length}）`;
+
+  const localEl = $('localConvList');
+  if (locals.length === 0) {
+    localEl.innerHTML = '<p class="hint">未找到匹配的本机对话。</p>';
+  } else {
+    localEl.innerHTML = locals
+      .slice(0, 40)
+      .map((c) => {
+        const sizeLabel = c.rawTranscriptBytes > 0 ? `原始 ${formatBytes(c.rawTranscriptBytes)}` : '';
+        return `
+          <div class="conv-item">
+            <div class="conv-row-top">
+              <label class="conv-check-wrap">
+                <input type="checkbox" data-conv-select="${escapeHtml(c.conversationId)}" ${c.selected ? 'checked' : ''} />
+                <div>
+                  <div class="conv-title">${escapeHtml(c.title)}</div>
+                  <div class="conv-meta">
+                    ${c.projectName ? `<span>工作区：${escapeHtml(c.projectName)}</span>` : ''}
+                    <span>${c.stepCount} 步</span>
+                    ${sizeLabel ? `<span>${sizeLabel}</span>` : ''}
+                    ${c.artifactCount > 0 ? `<span class="badge badge-muted">${c.artifactCount} 份文档</span>` : ''}
+                    <span>${escapeHtml(formatTime(c.updatedAt))}</span>
+                  </div>
+                </div>
+              </label>
+              <button class="btn btn-ghost btn-xs" data-conv-preview="${escapeHtml(c.conversationId)}">Compact 预览</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+}
+
+async function previewConversationHandoff(conversationId, source = 'local') {
+  try {
+    showBanner('info', '正在流式生成 Compact 交接预览（0 LLM 耗费）...');
+    const res = await apiPost('/api/conversations/preview', { conversationId, source });
+    const h = res.handoff;
+    const rawBytes = h.metadata?.rawTranscriptBytes || 0;
+    const ratio = rawBytes > 0 ? Math.max(0, Math.round((1 - res.serializedBytes / rawBytes) * 100)) : 0;
+    $('convPreviewCard').classList.remove('hidden');
+    $('convPreviewTitle').textContent = `Compact 预览：${h.metadata?.title || conversationId}`;
+    $('convPreviewMeta').textContent =
+      `档位 ${h.compactLevel} · 压缩后 ${formatBytes(res.serializedBytes)}` +
+      (rawBytes > 0 ? `（原 ${formatBytes(rawBytes)}，省 ${ratio}%）` : '') +
+      ` · 估算 ~${h.context?.estimatedTokens || 0} Token · 脱敏 ${h.redactionCount || 0} 处`;
+
+    const lines = [];
+    if (h.workspace?.projectName) {
+      lines.push(`工作区：${h.workspace.projectName}${h.workspace.gitBranch ? ` (${h.workspace.gitBranch})` : ''}`);
+    }
+    if (h.progress?.currentFocus) lines.push(`当前焦点：${h.progress.currentFocus}`);
+    if (h.progress?.steps?.length) {
+      lines.push('\n[任务进度]');
+      for (const s of h.progress.steps) lines.push(`- [${s.status}] ${s.title}`);
+    }
+    if (h.progress?.modifiedFiles?.length) {
+      lines.push('\n[修改文件]');
+      for (const f of h.progress.modifiedFiles) lines.push(`- ${f}`);
+    }
+    if (h.context?.recentTurns?.length) {
+      lines.push('\n[最近高保真轮次]');
+      for (const t of h.context.recentTurns) {
+        lines.push(`#${t.turn} 用户：${t.user}`);
+        if (t.assistant) lines.push(`#${t.turn} 助手：${t.assistant}`);
+      }
+    }
+    if (h.artifacts?.length) {
+      lines.push(`\n[随包文档] ${h.artifacts.map((a) => a.name).join(', ')}`);
+    }
+    $('convPreviewBody').textContent = lines.join('\n') || '(空会话)';
+    hideBanner();
+  } catch (err) {
+    showBanner('err', `生成预览失败：${err.message}`);
+  }
+}
+
+async function triggerConversationResume(conversationId, { projectId = '', mode = 'create' } = {}) {
+  try {
+    showBanner('info', mode === 'create' ? '正在通过官方接口创建无缝衔接对话...' : '正在落盘文档并生成交接词...');
+    const res = await apiPost('/api/conversations/resume', {
+      conversationId,
+      projectId,
+      mode,
+    });
+    const out = res.result;
+    if (out.created) {
+      showBanner(
+        'ok',
+        `已成功创建衔接会话「${out.title}」！请直接切到左侧对话列表继续无缝推进（已落盘 ${out.artifactPaths?.length || 0} 份交接文档）。`,
+      );
+    } else {
+      try {
+        await navigator.clipboard.writeText(out.prompt);
+        showBanner('ok', `已将结构化交接报文复制到剪贴板（并落盘 ${out.artifactPaths?.length || 0} 份文档），直接粘贴到新对话即可无缝接续！`);
+      } catch {
+        $('convPreviewCard').classList.remove('hidden');
+        $('convPreviewTitle').textContent = '结构化交接报文（请全选复制）';
+        $('convPreviewMeta').textContent = `已落盘 ${out.artifactPaths?.length || 0} 份交接文档`;
+        $('convPreviewBody').textContent = out.prompt;
+        showBanner('info', '已在下方展示交接报文，请直接复制使用。');
+      }
+    }
+  } catch (err) {
+    showBanner('err', `接续失败：${err.message}`);
+  }
 }
 
 async function applyPendingBundle(resolutions = {}) {

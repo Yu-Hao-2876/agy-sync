@@ -37,6 +37,20 @@ import {
   WEBDAV_PRESETS,
 } from '../../src/transports/index.mjs';
 import { listModuleDescriptors, comparePluginRoster } from '../../src/modules/registry.mjs';
+import {
+  COMPACT_PRESETS,
+  listLocalConversations,
+  buildConversationHandoff,
+} from '../../src/core/conversation-compactor.mjs';
+import {
+  listLocalProjects,
+  matchLocalProject,
+  resumeConversation,
+} from '../../src/core/conversation-resume.mjs';
+import {
+  listSyncedConversationHandoffs,
+  loadSyncedConversationHandoff,
+} from '../../src/modules/conversations.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WEB_DIR = path.join(__dirname, 'web');
@@ -703,6 +717,150 @@ export function createSyncController(opts = {}) {
         const cleared = clearAllRollbackSnapshots(paths.backupsDir);
         pushLog('info', `Cleared ${cleared} rollback snapshot(s)`);
         return { ok: true, cleared, rollbacks: [] };
+      },
+    ],
+    [
+      '/api/conversations/list',
+      async (body = {}) => {
+        const settings = loadSettings(paths);
+        const includeArchived = Boolean(body.includeArchived);
+        const localConversations = await listLocalConversations({ paths, includeArchived });
+        const syncedHandoffs = listSyncedConversationHandoffs(paths);
+        const localProjects = listLocalProjects(paths);
+        const selectedSet = new Set(settings.selectedConversationIds || []);
+
+        const remoteItems = syncedHandoffs.map((h) => {
+          const matched = matchLocalProject(h, localProjects);
+          const steps = Array.isArray(h.progress?.steps) ? h.progress.steps : [];
+          const doneSteps = steps.filter((s) => s.status === 'done').length;
+          return {
+            conversationId: h.conversationId,
+            title: h.metadata?.title || h.conversationId,
+            sourceDeviceId: h.sourceDeviceId,
+            sourceDeviceLabel: h.sourceDeviceLabel,
+            isFromCurrentDevice: h.sourceDeviceId === settings.deviceId,
+            exportedAt: h.exportedAt,
+            compactLevel: h.compactLevel || 'balanced',
+            stepCount: h.metadata?.stepCount || 0,
+            userTurnCount: h.metadata?.userTurnCount || 0,
+            estimatedTokens: h.context?.estimatedTokens || 0,
+            projectName: h.workspace?.projectName || '',
+            gitBranch: h.workspace?.gitBranch || '',
+            gitHeadShort: h.workspace?.gitHeadShort || '',
+            currentFocus: h.progress?.currentFocus || '',
+            stepsTotal: steps.length,
+            stepsDone: doneSteps,
+            artifactNames: (h.artifacts || []).map((a) => a.name),
+            matchedProject: matched,
+          };
+        });
+
+        const hostEnv = opts.env || process.env;
+        const canCreateConversation = Boolean(
+          String(hostEnv.ANTIGRAVITY_LS_ADDRESS || '').trim() &&
+            String(hostEnv.ANTIGRAVITY_CSRF_TOKEN || '').trim(),
+        );
+
+        return {
+          ok: true,
+          compactLevel: settings.conversationCompactLevel || 'balanced',
+          compactPresets: Object.values(COMPACT_PRESETS),
+          selectedConversationIds: [...selectedSet],
+          localConversations: localConversations.map((c) => ({
+            ...c,
+            selected: selectedSet.has(c.conversationId),
+          })),
+          syncedHandoffs: remoteItems,
+          localProjects,
+          canCreateConversation,
+        };
+      },
+    ],
+    [
+      '/api/conversations/select',
+      async (body = {}) => {
+        const patch = {};
+        if (Array.isArray(body.selectedConversationIds)) {
+          patch.selectedConversationIds = body.selectedConversationIds;
+        }
+        if (typeof body.conversationCompactLevel === 'string') {
+          patch.conversationCompactLevel = body.conversationCompactLevel;
+        }
+        const updated = updateSettings(paths, patch);
+        pushLog(
+          'info',
+          `Updated conversation migration selection (${updated.selectedConversationIds.length} selected, compact=${updated.conversationCompactLevel})`,
+        );
+        const profilesNow = listPublicProfiles(paths);
+        const activeNow = profilesNow.find((p) => p.id === updated.activeProfileId) || null;
+        const localDirty = await computeLocalDirty({
+          paths,
+          settings: updated,
+          profile: activeNow,
+        });
+        return { ok: true, settings: updated, localDirty };
+      },
+    ],
+    [
+      '/api/conversations/preview',
+      async (body = {}) => {
+        const settings = loadSettings(paths);
+        const convId = String(body.conversationId || '').trim();
+        const source = body.source === 'synced' ? 'synced' : 'local';
+        const compactLevel = body.compactLevel || settings.conversationCompactLevel || 'balanced';
+        let handoff;
+        if (source === 'synced') {
+          handoff = loadSyncedConversationHandoff(paths, convId);
+          if (!handoff) throw new Error(`Synced conversation handoff not found: ${convId}`);
+        } else {
+          handoff = await buildConversationHandoff({
+            paths,
+            settings,
+            conversationId: convId,
+            compactLevel,
+          });
+        }
+        const serializedBytes = Buffer.byteLength(JSON.stringify(handoff), 'utf8');
+        return {
+          ok: true,
+          handoff,
+          serializedBytes,
+        };
+      },
+    ],
+    [
+      '/api/conversations/resume',
+      async (body = {}) => {
+        const settings = loadSettings(paths);
+        const convId = String(body.conversationId || '').trim();
+        const source = body.source === 'local' ? 'local' : 'synced';
+        let handoff = loadSyncedConversationHandoff(paths, convId);
+        if (!handoff && source === 'local') {
+          handoff = await buildConversationHandoff({
+            paths,
+            settings,
+            conversationId: convId,
+            compactLevel: body.compactLevel || settings.conversationCompactLevel || 'balanced',
+          });
+        }
+        if (!handoff) {
+          throw new Error(`Conversation handoff not found: ${convId}`);
+        }
+        const result = await resumeConversation({
+          paths,
+          env: opts.env || process.env,
+          handoff,
+          projectId: body.projectId ? String(body.projectId) : '',
+          model: body.model ? String(body.model) : 'flash',
+          mode: body.mode === 'copy-only' ? 'copy-only' : 'create',
+        });
+        pushLog(
+          'info',
+          result.created
+            ? `Created resumed conversation "${result.title}" (${result.conversationId || 'ok'})`
+            : `Prepared handoff prompt for "${handoff.metadata?.title || convId}"`,
+        );
+        return { ok: true, result };
       },
     ],
   ]);

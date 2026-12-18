@@ -10,10 +10,15 @@ export const DEFAULT_ENABLED_MODULES = Object.freeze([
   'plugin-configs',
   'meme-collection',
   'plugin-roster',
+  'conversations',
 ]);
 
 function randomHex(bytes = 4) {
   return crypto.randomBytes(bytes).toString('hex');
+}
+
+function normalizeCompactLevel(value, fallback = 'balanced') {
+  return ['ultra', 'balanced', 'detailed'].includes(value) ? value : fallback;
 }
 
 function normalizeAutoSyncInterval(value, fallback = 15) {
@@ -49,6 +54,10 @@ export function loadSettings(paths) {
       syncOnOpen: Boolean(existing.syncOnOpen),
       autoSyncEnabled: Boolean(existing.autoSyncEnabled),
       autoSyncIntervalMinutes: normalizeAutoSyncInterval(existing.autoSyncIntervalMinutes, 15),
+      selectedConversationIds: Array.isArray(existing.selectedConversationIds)
+        ? [...new Set(existing.selectedConversationIds.map(String).filter(Boolean))]
+        : [],
+      conversationCompactLevel: normalizeCompactLevel(existing.conversationCompactLevel, 'balanced'),
     };
   }
 
@@ -66,6 +75,8 @@ export function loadSettings(paths) {
     syncOnOpen: false,
     autoSyncEnabled: false,
     autoSyncIntervalMinutes: 15,
+    selectedConversationIds: [],
+    conversationCompactLevel: 'balanced',
   };
   atomicWriteJson(paths.settingsFile, initial);
   return initial;
@@ -95,6 +106,12 @@ export function updateSettings(paths, patch) {
     ...(patch.autoSyncEnabled !== undefined ? { autoSyncEnabled: Boolean(patch.autoSyncEnabled) } : {}),
     ...(patch.autoSyncIntervalMinutes !== undefined
       ? { autoSyncIntervalMinutes: normalizeAutoSyncInterval(patch.autoSyncIntervalMinutes, current.autoSyncIntervalMinutes) }
+      : {}),
+    ...(Array.isArray(patch.selectedConversationIds)
+      ? { selectedConversationIds: [...new Set(patch.selectedConversationIds.map(String).filter(Boolean))] }
+      : {}),
+    ...(patch.conversationCompactLevel !== undefined
+      ? { conversationCompactLevel: normalizeCompactLevel(patch.conversationCompactLevel, current.conversationCompactLevel) }
       : {}),
   };
   atomicWriteJson(paths.settingsFile, next);

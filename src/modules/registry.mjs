@@ -8,6 +8,7 @@ import { skillsModule } from './skills.mjs';
 import { localPluginsModule } from './local-plugins.mjs';
 import { memewikiDbModule } from './memewiki-db.mjs';
 import { customRulesModule } from './custom-rules.mjs';
+import { conversationsModule } from './conversations.mjs';
 
 export const ALL_MODULES = Object.freeze([
   assertValidModuleAdapter(soulModule),
@@ -15,6 +16,7 @@ export const ALL_MODULES = Object.freeze([
   assertValidModuleAdapter(pluginConfigsModule),
   assertValidModuleAdapter(memeCollectionModule),
   assertValidModuleAdapter(pluginRosterModule),
+  assertValidModuleAdapter(conversationsModule),
   assertValidModuleAdapter(skillsModule),
   assertValidModuleAdapter(localPluginsModule),
   assertValidModuleAdapter(memewikiDbModule),
