@@ -131,7 +131,7 @@ export async function computeLocalDirty({ paths, settings, scan = null, profile 
 
   for (const [logicalPath, entry] of localScan.files.entries()) {
     const modId = entry?.moduleId || moduleIdFromLogicalPath(logicalPath);
-    if (!enabledSet.has(modId)) continue;
+    if (!enabledSet.has(modId) || modId === 'plugin-roster') continue;
     localEnabledCount += 1;
 
     const base = baseFiles[logicalPath];
@@ -144,7 +144,7 @@ export async function computeLocalDirty({ paths, settings, scan = null, profile 
 
   for (const logicalPath of Object.keys(baseFiles)) {
     const modId = moduleIdFromLogicalPath(logicalPath);
-    if (!enabledSet.has(modId)) continue;
+    if (!enabledSet.has(modId) || modId === 'plugin-roster') continue;
     if (!localScan.files.has(logicalPath)) {
       deleted.push(logicalPath);
     }
