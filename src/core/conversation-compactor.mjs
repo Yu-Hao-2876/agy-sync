@@ -522,10 +522,13 @@ export async function buildConversationHandoff({
   let currentTurn = null;
   let totalUserTurns = 0;
   let rawTranscriptBytes = 0;
+  let sourceMtimeMs = 0;
 
   if (activeTranscript) {
     try {
-      rawTranscriptBytes = fs.statSync(activeTranscript).size;
+      const st = fs.statSync(activeTranscript);
+      rawTranscriptBytes = st.size;
+      sourceMtimeMs = Math.max(sourceMtimeMs, st.mtimeMs || 0);
     } catch {
       rawTranscriptBytes = 0;
     }
@@ -682,6 +685,8 @@ export async function buildConversationHandoff({
     if (checkPathBlocked(name).blocked) continue;
     const absArtifact = path.join(brainConvDir, name);
     try {
+      const st = fs.statSync(absArtifact);
+      sourceMtimeMs = Math.max(sourceMtimeMs, st.mtimeMs || 0);
       const raw = fs.readFileSync(absArtifact, 'utf8');
       const clean = sanitizeAndNormalizeText(raw, normOpts, redactionCounter);
       const truncated = clean.length > preset.maxArtifactChars;
@@ -703,13 +708,16 @@ export async function buildConversationHandoff({
     (summary?.preview ? clipText(unwrapUserOrAssistantContent(summary.preview), 64) : '') ||
     `Conversation ${conversationId.slice(0, 8)}`;
 
+  // Use deterministic source timestamp so unchanged conversations keep a stable SHA-256 hash
+  const deterministicIso = lastTimestamp || (sourceMtimeMs > 0 ? new Date(sourceMtimeMs).toISOString() : null);
+
   const payload = {
     schemaVersion: 1,
     format: HANDOFF_FORMAT,
     conversationId,
     sourceDeviceId: settings?.deviceId || 'dev_anon',
     sourceDeviceLabel: settings?.deviceLabel || 'Device',
-    exportedAt: new Date().toISOString(),
+    exportedAt: deterministicIso,
     compactLevel: preset.id,
     metadata: {
       title: sanitizeAndNormalizeText(title, normOpts, redactionCounter),
@@ -718,7 +726,7 @@ export async function buildConversationHandoff({
       stepCount,
       userTurnCount: totalUserTurns,
       lastModel,
-      updatedAt: lastTimestamp || new Date().toISOString(),
+      updatedAt: deterministicIso,
       rawTranscriptBytes,
     },
     workspace: {

@@ -206,6 +206,16 @@ test('conversation-compactor: lists interactive sessions, filters subagents, com
     assert.ok(serialized.includes('{{AGY_HOME}}'), 'Home path must be normalized');
     assert.ok(handoff.redactionCount >= 2);
     assert.ok(serialized.length < handoff.metadata.rawTranscriptBytes, 'Compact package must be smaller than raw transcript');
+
+    // Deterministic hash check: repeated compaction without source changes must be byte-identical
+    await new Promise((r) => setTimeout(r, 25));
+    const handoff2 = await buildConversationHandoff({
+      paths,
+      settings,
+      conversationId: convId,
+      compactLevel: 'balanced',
+    });
+    assert.equal(JSON.stringify(handoff2), serialized, 'Repeated compaction must produce identical deterministic output');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
