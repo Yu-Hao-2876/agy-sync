@@ -14,6 +14,7 @@ import {
   getProfileWithCredentials,
   upsertProfile,
   deleteProfile,
+  loadSyncState,
 } from '../../src/core/profile-store.mjs';
 import {
   listRollbackSnapshots,
@@ -85,6 +86,92 @@ function safeTokenMatch(expected, provided) {
   return timingSafeEqual(a, b);
 }
 
+function moduleIdFromLogicalPath(logicalPath) {
+  const idx = String(logicalPath || '').indexOf('/');
+  return idx > 0 ? logicalPath.slice(0, idx) : '';
+}
+
+/**
+ * Pure local dirty check (zero network calls, zero disk writes).
+ * Compares currently enabled local module files against the active profile's sync ledger.
+ *
+ * @param {{
+ *   paths: ReturnType<import('../../src/core/paths.mjs').resolveAgyPaths>,
+ *   settings: ReturnType<typeof loadSettings>,
+ *   scan?: Awaited<ReturnType<typeof scanLocalModules>> | null,
+ *   profile?: Record<string, any> | null,
+ *   profileId?: string | null,
+ * }} opts
+ */
+export async function computeLocalDirty({ paths, settings, scan = null, profile = null, profileId = null }) {
+  const checkedAt = new Date().toISOString();
+  const targetProfileId = profile?.id || profileId || settings?.activeProfileId || null;
+  if (!targetProfileId) {
+    return {
+      hasChanges: false,
+      added: [],
+      modified: [],
+      deleted: [],
+      total: 0,
+      checkedAt,
+      neverSynced: false,
+    };
+  }
+
+  const enabledModules = Array.isArray(settings?.enabledModules) ? settings.enabledModules : [];
+  const enabledSet = new Set(enabledModules);
+  const localScan = scan || (await scanLocalModules({ paths, settings, enabledModules }));
+  const ledger = loadSyncState(paths, targetProfileId);
+  const baseFiles = ledger.files || {};
+
+  const added = [];
+  const modified = [];
+  const deleted = [];
+  let localEnabledCount = 0;
+
+  for (const [logicalPath, entry] of localScan.files.entries()) {
+    const modId = entry?.moduleId || moduleIdFromLogicalPath(logicalPath);
+    if (!enabledSet.has(modId)) continue;
+    localEnabledCount += 1;
+
+    const base = baseFiles[logicalPath];
+    if (!base) {
+      added.push(logicalPath);
+    } else if (base.hash !== entry.hash) {
+      modified.push(logicalPath);
+    }
+  }
+
+  for (const logicalPath of Object.keys(baseFiles)) {
+    const modId = moduleIdFromLogicalPath(logicalPath);
+    if (!enabledSet.has(modId)) continue;
+    if (!localScan.files.has(logicalPath)) {
+      deleted.push(logicalPath);
+    }
+  }
+
+  added.sort((a, b) => a.localeCompare(b));
+  modified.sort((a, b) => a.localeCompare(b));
+  deleted.sort((a, b) => a.localeCompare(b));
+
+  const total = added.length + modified.length + deleted.length;
+  const hasNeverSynced =
+    !profile?.lastSyncAt &&
+    !ledger.updatedAt &&
+    Object.keys(baseFiles).length === 0 &&
+    localEnabledCount > 0;
+
+  return {
+    hasChanges: total > 0,
+    added,
+    modified,
+    deleted,
+    total,
+    checkedAt,
+    neverSynced: hasNeverSynced,
+  };
+}
+
 /**
  * Create stateless controller for AGY Sync Studio.
  * Holds zero cached file payloads in RAM and writes zero disk log files.
@@ -139,6 +226,151 @@ export function createSyncController(opts = {}) {
     return { settings, profile };
   };
 
+  // In-memory mutex & lightweight interval scheduler (only alive while Sidecar runs)
+  let syncInFlight = false;
+  let autoSyncTimer = null;
+  const autoSyncState = {
+    lastAutoSyncAt: null,
+    lastAutoStatus: 'idle',
+    lastAutoSummary: null,
+    nextAutoSyncAt: null,
+  };
+
+  const getAutoSyncStatus = (settings = loadSettings(paths)) => ({
+    enabled: Boolean(settings.autoSyncEnabled),
+    syncOnOpen: Boolean(settings.syncOnOpen),
+    intervalMinutes: settings.autoSyncIntervalMinutes,
+    running: syncInFlight,
+    lastAutoSyncAt: autoSyncState.lastAutoSyncAt,
+    lastAutoStatus: autoSyncState.lastAutoStatus,
+    lastAutoSummary: autoSyncState.lastAutoSummary,
+    nextAutoSyncAt: autoSyncState.nextAutoSyncAt,
+  });
+
+  const rescheduleAutoSync = (settings = loadSettings(paths)) => {
+    if (autoSyncTimer) {
+      clearInterval(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+    if (!settings.autoSyncEnabled || !settings.activeProfileId) {
+      autoSyncState.nextAutoSyncAt = null;
+      return;
+    }
+    const profile = getProfileWithCredentials(paths, settings.activeProfileId);
+    if (!profile || profile.type === 'bundle') {
+      autoSyncState.nextAutoSyncAt = null;
+      return;
+    }
+    const intervalMinutes = Math.min(180, Math.max(5, Math.round(Number(settings.autoSyncIntervalMinutes) || 15)));
+    const intervalMs = intervalMinutes * 60 * 1000;
+    autoSyncState.nextAutoSyncAt = new Date(Date.now() + intervalMs).toISOString();
+    autoSyncTimer = setInterval(() => {
+      void runAutoSyncOnce('timer');
+    }, intervalMs);
+    autoSyncTimer.unref?.();
+  };
+
+  const runAutoSyncOnce = async (reason = 'timer') => {
+    const settings = loadSettings(paths);
+    if (reason === 'timer' && !settings.autoSyncEnabled) {
+      return { triggered: false, skippedReason: 'autoSync-disabled', autoSync: getAutoSyncStatus(settings) };
+    }
+    if (reason === 'open' && !settings.syncOnOpen) {
+      return { triggered: false, skippedReason: 'syncOnOpen-disabled', autoSync: getAutoSyncStatus(settings) };
+    }
+    if (syncInFlight) {
+      return { triggered: false, skippedReason: 'sync-in-flight', autoSync: getAutoSyncStatus(settings) };
+    }
+    if (reason === 'open' && autoSyncState.lastAutoStatus === 'conflicts') {
+      return { triggered: false, skippedReason: 'pending-conflicts', autoSync: getAutoSyncStatus(settings) };
+    }
+    if (!settings.activeProfileId) {
+      autoSyncState.lastAutoStatus = 'skipped';
+      autoSyncState.lastAutoSummary = '尚未配置同步目标';
+      return { triggered: false, skippedReason: 'no-active-profile', autoSync: getAutoSyncStatus(settings) };
+    }
+
+    const profile = getProfileWithCredentials(paths, settings.activeProfileId);
+    if (!profile) {
+      autoSyncState.lastAutoStatus = 'skipped';
+      autoSyncState.lastAutoSummary = '当前同步目标不存在';
+      return { triggered: false, skippedReason: 'profile-not-found', autoSync: getAutoSyncStatus(settings) };
+    }
+    if (profile.type === 'bundle') {
+      autoSyncState.lastAutoStatus = 'skipped';
+      autoSyncState.lastAutoSummary = '便携迁移包不支持无人值守自动同步';
+      pushLog('info', `Auto-sync skipped (${reason}): bundle profile requires manual import/export`);
+      return { triggered: false, skippedReason: 'bundle-unsupported', autoSync: getAutoSyncStatus(settings) };
+    }
+
+    syncInFlight = true;
+    try {
+      const transport = createTransport(profile, { gitWorkspacesDir: paths.gitWorkspacesDir });
+      const result = await executeSync({
+        paths,
+        settings,
+        profile,
+        transport,
+        mode: 'bidirectional',
+        enabledModules: settings.enabledModules,
+      });
+
+      autoSyncState.lastAutoSyncAt = new Date().toISOString();
+      if (result.status === 'conflicts') {
+        autoSyncState.lastAutoStatus = 'conflicts';
+        autoSyncState.lastAutoSummary = `发现 ${result.plan.conflicts.length} 处冲突，已暂停等待处理`;
+        pushLog('warn', `Auto-sync (${reason}, ${profile.name}) paused: ${result.plan.conflicts.length} conflict(s)`);
+      } else {
+        const s = result.summary;
+        autoSyncState.lastAutoStatus = 'synced';
+        autoSyncState.lastAutoSummary = `+${s.pushed} 上传 · ${s.pulled} 拉取 · ${s.merged} 合并`;
+        pushLog(
+          'info',
+          `Auto-synced (${reason}, "${profile.name}") in ${result.durationMs}ms: +${s.pushed} push, ${s.pulled} pull, ${s.merged} merged`,
+        );
+      }
+
+      const refreshedSettings = loadSettings(paths);
+      if (refreshedSettings.autoSyncEnabled && autoSyncTimer) {
+        const intervalMs = refreshedSettings.autoSyncIntervalMinutes * 60 * 1000;
+        autoSyncState.nextAutoSyncAt = new Date(Date.now() + intervalMs).toISOString();
+      }
+
+      const profilesAfter = listPublicProfiles(paths);
+      const activeAfter = profilesAfter.find((p) => p.id === refreshedSettings.activeProfileId) || null;
+      const localDirty = await computeLocalDirty({
+        paths,
+        settings: refreshedSettings,
+        profile: activeAfter,
+      });
+
+      return {
+        triggered: true,
+        result,
+        localDirty,
+        autoSync: getAutoSyncStatus(refreshedSettings),
+        profiles: profilesAfter,
+        rollbacks: listRollbackSnapshots(paths.backupsDir),
+      };
+    } catch (err) {
+      const msg = err?.message || String(err);
+      autoSyncState.lastAutoSyncAt = new Date().toISOString();
+      autoSyncState.lastAutoStatus = 'error';
+      autoSyncState.lastAutoSummary = msg;
+      pushLog('error', `Auto-sync (${reason}) failed: ${msg}`);
+      return {
+        triggered: false,
+        skippedReason: 'error',
+        error: msg,
+        autoSync: getAutoSyncStatus(loadSettings(paths)),
+      };
+    } finally {
+      syncInFlight = false;
+    }
+  };
+
+  rescheduleAutoSync(loadSettings(paths));
+
   const postHandlers = new Map([
     [
       '/api/bootstrap',
@@ -177,6 +409,13 @@ export function createSyncController(opts = {}) {
             : null;
 
         const rssMb = Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10;
+        const activeProfile = profiles.find((p) => p.id === settings.activeProfileId) || null;
+        const localDirty = await computeLocalDirty({
+          paths,
+          settings,
+          scan,
+          profile: activeProfile,
+        });
 
         return {
           ok: true,
@@ -190,6 +429,8 @@ export function createSyncController(opts = {}) {
           localRoster: scan.localRoster,
           remoteRoster: lastRemoteRoster,
           rosterComparison,
+          localDirty,
+          autoSync: getAutoSyncStatus(settings),
           runtimeHealth: {
             rssMb,
             tokenOverhead: 0,
@@ -201,23 +442,56 @@ export function createSyncController(opts = {}) {
       },
     ],
     [
+      '/api/sync/local-status',
+      async () => {
+        const settings = loadSettings(paths);
+        const profiles = listPublicProfiles(paths);
+        const activeProfile = profiles.find((p) => p.id === settings.activeProfileId) || null;
+        const localDirty = await computeLocalDirty({
+          paths,
+          settings,
+          profile: activeProfile,
+        });
+        return {
+          ok: true,
+          localDirty,
+          autoSync: getAutoSyncStatus(settings),
+        };
+      },
+    ],
+    [
+      '/api/sync/auto-trigger',
+      async (body = {}) => {
+        const reason = body.reason === 'open' ? 'open' : 'manual';
+        const outcome = await runAutoSyncOnce(reason);
+        return {
+          ok: true,
+          ...outcome,
+        };
+      },
+    ],
+    [
       '/api/settings/update',
       async (body = {}) => {
         const updated = updateSettings(paths, body);
+        rescheduleAutoSync(updated);
         pushLog('info', 'Updated AGY Sync settings');
-        return { ok: true, settings: updated };
+        return { ok: true, settings: updated, autoSync: getAutoSyncStatus(updated) };
       },
     ],
     [
       '/api/profiles/upsert',
       async (body = {}) => {
         const saved = upsertProfile(paths, body);
+        const settings = loadSettings(paths);
+        rescheduleAutoSync(settings);
         pushLog('info', `Saved sync target "${saved.name}" (${saved.type})`);
         return {
           ok: true,
           profile: saved,
           profiles: listPublicProfiles(paths),
-          settings: loadSettings(paths),
+          settings,
+          autoSync: getAutoSyncStatus(settings),
         };
       },
     ],
@@ -225,12 +499,15 @@ export function createSyncController(opts = {}) {
       '/api/profiles/delete',
       async (body = {}) => {
         const deleted = deleteProfile(paths, String(body.id || ''));
+        const settings = loadSettings(paths);
+        rescheduleAutoSync(settings);
         if (deleted) pushLog('info', `Deleted sync target ${body.id}`);
         return {
           ok: true,
           deleted,
           profiles: listPublicProfiles(paths),
-          settings: loadSettings(paths),
+          settings,
+          autoSync: getAutoSyncStatus(settings),
         };
       },
     ],
@@ -287,33 +564,56 @@ export function createSyncController(opts = {}) {
     [
       '/api/sync/run',
       async (body = {}) => {
+        if (syncInFlight) {
+          throw new Error('正在执行同步，请稍候...');
+        }
         const { settings, profile } = resolveActiveProfile(body.profileId);
         const mode = ['bidirectional', 'push', 'pull'].includes(body.mode) ? body.mode : 'bidirectional';
         const transport = createTransport(profile, { gitWorkspacesDir: paths.gitWorkspacesDir });
-        const result = await executeSync({
-          paths,
-          settings,
-          profile,
-          transport,
-          mode,
-          enabledModules: Array.isArray(body.enabledModules) ? body.enabledModules : settings.enabledModules,
-          resolutions: body.resolutions || {},
-        });
-        if (result.status === 'conflicts') {
-          pushLog('warn', `Sync paused (${profile.name}): ${result.plan.conflicts.length} conflict(s) require selection`);
-        } else {
-          const s = result.summary;
-          pushLog(
-            'info',
-            `Synced "${profile.name}" in ${result.durationMs}ms: +${s.pushed} push, ${s.pulled} pull, ${s.merged} merged`,
-          );
+        syncInFlight = true;
+        try {
+          const result = await executeSync({
+            paths,
+            settings,
+            profile,
+            transport,
+            mode,
+            enabledModules: Array.isArray(body.enabledModules) ? body.enabledModules : settings.enabledModules,
+            resolutions: body.resolutions || {},
+          });
+          if (result.status === 'conflicts') {
+            autoSyncState.lastAutoStatus = 'conflicts';
+            autoSyncState.lastAutoSummary = `发现 ${result.plan.conflicts.length} 处冲突，已暂停等待处理`;
+            pushLog('warn', `Sync paused (${profile.name}): ${result.plan.conflicts.length} conflict(s) require selection`);
+          } else {
+            const s = result.summary;
+            if (autoSyncState.lastAutoStatus === 'conflicts') {
+              autoSyncState.lastAutoStatus = 'synced';
+              autoSyncState.lastAutoSummary = `+${s.pushed} 上传 · ${s.pulled} 拉取 · ${s.merged} 合并`;
+            }
+            pushLog(
+              'info',
+              `Synced "${profile.name}" in ${result.durationMs}ms: +${s.pushed} push, ${s.pulled} pull, ${s.merged} merged`,
+            );
+          }
+          const profilesAfter = listPublicProfiles(paths);
+          const activeAfter = profilesAfter.find((p) => p.id === settings.activeProfileId) || null;
+          const localDirty = await computeLocalDirty({
+            paths,
+            settings,
+            profile: activeAfter,
+          });
+          return {
+            ok: true,
+            result,
+            localDirty,
+            autoSync: getAutoSyncStatus(settings),
+            profiles: profilesAfter,
+            rollbacks: listRollbackSnapshots(paths.backupsDir),
+          };
+        } finally {
+          syncInFlight = false;
         }
-        return {
-          ok: true,
-          result,
-          profiles: listPublicProfiles(paths),
-          rollbacks: listRollbackSnapshots(paths.backupsDir),
-        };
       },
     ],
     [
@@ -411,6 +711,14 @@ export function createSyncController(opts = {}) {
     paths,
     postHandlers,
     readStatic,
+    runAutoSyncOnce,
+    dispose() {
+      if (autoSyncTimer) {
+        clearInterval(autoSyncTimer);
+        autoSyncTimer = null;
+      }
+      autoSyncState.nextAutoSyncAt = null;
+    },
     async dispatchPost(routePath, body) {
       const handler = postHandlers.get(routePath);
       if (!handler) {
@@ -516,6 +824,7 @@ export function createDevServer(opts = {}) {
       });
     },
     close() {
+      controller.dispose();
       return new Promise((resolve) => server.close(() => resolve()));
     },
   };
@@ -585,7 +894,9 @@ export async function startManagedSidecar(opts = {}) {
     );
   }
 
+  process.once('exit', () => controller.dispose());
   await app.run();
+  controller.dispose();
   return app;
 }
 

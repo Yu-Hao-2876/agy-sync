@@ -141,10 +141,81 @@ html, body {
   flex-wrap: wrap;
 }
 
-.last-sync {
+.sync-meta-group {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.last-sync {
   font-size: 11px;
   color: var(--as-muted);
+}
+
+.auto-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: var(--as-fg);
+}
+
+.auto-sync-pill.warn {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: var(--as-fg);
+}
+
+.auto-sync-pill.ok {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.35);
+  color: var(--as-fg);
+}
+
+/* Dirty Reminder Bar */
+.dirty-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--as-fg);
+  font-size: 12px;
+}
+
+.dirty-bar-text {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  font-weight: 500;
+}
+
+.dirty-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--as-warn);
+  flex-shrink: 0;
+}
+
+.dirty-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* Buttons & Inputs */
@@ -196,6 +267,16 @@ html, body {
   background: rgba(239, 68, 68, 0.14);
   color: #fca5a5;
   border-color: rgba(239, 68, 68, 0.3);
+}
+
+.btn-warn {
+  background: rgba(245, 158, 11, 0.22);
+  color: var(--as-fg);
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.btn-warn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.34);
 }
 
 .btn-sm {
@@ -650,3 +731,57 @@ input::placeholder {
 
 .log-item.warn { color: #fcd34d; }
 .log-item.error { color: #fca5a5; }
+
+/* Auto-Sync Settings Controls */
+.settings-divider {
+  height: 1px;
+  background: var(--as-border);
+  margin: 4px 0;
+}
+
+.toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.toggle-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--as-surface-2);
+  border: 1px solid var(--as-border);
+  cursor: pointer;
+}
+
+.toggle-item input[type="checkbox"] {
+  margin-top: 3px;
+  accent-color: var(--as-accent);
+  flex-shrink: 0;
+}
+
+.toggle-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--as-fg);
+}
+
+.toggle-desc {
+  font-size: 11px;
+  color: var(--as-muted);
+  margin-top: 1px;
+}
+
+.status-readonly {
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--as-border);
+  background: var(--as-surface-2);
+  color: var(--as-muted);
+  font-size: 12px;
+  min-height: 33px;
+  display: flex;
+  align-items: center;
+}

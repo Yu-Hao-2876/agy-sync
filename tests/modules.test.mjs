@@ -276,6 +276,216 @@ test('soul mergeFile: merges journal entries (dedup, pin, date sort), shared/cor
   }
 });
 
+test('soul mergeFile: merges native <!-- soul-entry --> journal with id/fingerprint dedup, zero loss & exact serialization', async () => {
+  const { root, ctx } = makeSandbox('agy-sync-soul-native-journal-');
+  try {
+    const soul = getModuleById('soul');
+
+    const localJournal = Buffer.from(
+      [
+        '<!-- soul-entry id="m_20261218_1000_aaaa" date="2026-12-18" pinned="false" tags="agy-sync,共创" conv="conv_a" -->',
+        '第一段：主人在修同步内核。',
+        '',
+        '第二段：跑通了跨机记忆合并。',
+        '',
+        '<!-- soul-entry id="m_20261217_0900_bbbb" date="2026-12-17" pinned="false" tags="实验" conv="" -->',
+        '严守单变量对照原则，抓出热像图闭环。',
+        '',
+        '<!-- soul-entry id="m_20261216_2100_cccc" date="2026-12-16" pinned="false" tags="入住" conv="conv_c" -->',
+        '正式住进主人的本地硬盘啦！',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const remoteJournal = Buffer.from(
+      [
+        '<!-- soul-entry id="m_20261218_1530_dddd" date="2026-12-18" pinned="true" tags="毕设,仿星器" conv="conv_d" -->',
+        '远端设备新增：切入小型核聚变仿星器装置课题。',
+        '',
+        '<!-- soul-entry id="m_20261217_0900_bbbb" date="2026-12-17" pinned="true" tags="实验,3D打印" conv="conv_b" -->',
+        '严守单变量对照原则，抓出热像图闭环；还做了 0.95g PLA 小手办。',
+        '',
+        '<!-- soul-entry id="m_20261218_2200_eeee" date="2026-12-16" pinned="true" tags="约定" conv="" -->',
+        '正式住进主人的  本地硬盘啦！',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const res = await soul.mergeFile({
+      logicalPath: 'soul/memories/pairs/gemini-hajimi__master/journal.md',
+      base: null,
+      local: localJournal,
+      remote: remoteJournal,
+      ctx,
+    });
+    assert.equal(res.status, 'merged');
+    assert.equal(res.strategy, 'soul-journal-entry-merge');
+
+    const text = res.content.toString('utf8');
+    assert.ok(text.endsWith('\n'));
+    assert.equal(text.endsWith('\n\n'), false);
+
+    // Parse headers to verify exact order, zero loss, and dedup
+    const headerRe = /^<!-- soul-entry id="([^"]+)" date="([^"]*)" pinned="(true|false)" tags="([^"]*)" conv="([^"]*)" -->$/gm;
+    const headers = [...text.matchAll(headerRe)].map((m) => ({
+      id: m[1],
+      date: m[2],
+      pinned: m[3],
+      tags: m[4],
+      conv: m[5],
+    }));
+
+    // 4 unique entries:
+    // 1. 2026-12-18 remote (1530)
+    // 2. 2026-12-18 local (1000)
+    // 3. 2026-12-17 merged by same id
+    // 4. 2026-12-16 deduped by normalized content fingerprint (keep earlier canonical id m_20261216_2100_cccc)
+    assert.equal(headers.length, 4);
+    assert.equal(headers[0].id, 'm_20261218_1530_dddd');
+    assert.equal(headers[1].id, 'm_20261218_1000_aaaa');
+    assert.equal(headers[2].id, 'm_20261217_0900_bbbb');
+    assert.equal(headers[2].pinned, 'true');
+    assert.equal(headers[2].tags, '实验,3D打印');
+    assert.equal(headers[2].conv, 'conv_b');
+    assert.ok(text.includes('严守单变量对照原则，抓出热像图闭环；还做了 0.95g PLA 小手办。'));
+    assert.equal(headers[3].id, 'm_20261216_2100_cccc');
+    assert.equal(headers[3].pinned, 'true');
+    assert.equal(headers[3].tags, '入住,约定');
+    assert.equal(headers[3].conv, 'conv_c');
+
+    // Multi-paragraph body preserved intact
+    assert.ok(text.includes('第一段：主人在修同步内核。\n\n第二段：跑通了跨机记忆合并。'));
+
+    // Empty or unrecognized other side must never drop existing entries
+    const emptyRes = await soul.mergeFile({
+      logicalPath: 'soul/memories/pairs/gemini-hajimi__master/journal.md',
+      base: null,
+      local: Buffer.from('# Unrecognized Header\n\nSome random notes without entries\n', 'utf8'),
+      remote: localJournal,
+      ctx,
+    });
+    const emptyHeaders = [...emptyRes.content.toString('utf8').matchAll(headerRe)];
+    assert.equal(emptyHeaders.length, 3);
+
+    // Mixed native + legacy format does not lose legacy entries
+    const legacySide = Buffer.from('- [2026-12-15 📌] (#early) 早期列表格式日记。\n', 'utf8');
+    const mixedRes = await soul.mergeFile({
+      logicalPath: 'soul/memories/pairs/gemini-hajimi__master/journal.md',
+      base: null,
+      local: localJournal,
+      remote: legacySide,
+      ctx,
+    });
+    const mixedText = mixedRes.content.toString('utf8');
+    assert.equal([...mixedText.matchAll(headerRe)].length, 4);
+    assert.ok(mixedText.includes('早期列表格式日记。'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('soul mergeFile: merges shared/*.md and core.md with clause-level dedup and approximate category rail-merging', async () => {
+  const { root, ctx } = makeSandbox('agy-sync-soul-semantic-md-');
+  try {
+    const soul = getModuleById('soul');
+
+    const localShared = Buffer.from(
+      [
+        '### Shared User Facts',
+        '- 性格与处事：务实清醒；信奉 KISS 原则；对实验变量极度严谨。',
+        '- 实操默契：长 PDF 仅单页看改动页；做减法留旧底稿；解谜严禁剧透。',
+        '- 独立普通项（无冒号）',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const remoteShared = Buffer.from(
+      [
+        '### Shared User Facts',
+        '- 性格与处事：务实清醒，有主见；信奉KISS原则；对实验控制变量极度严谨、绝不硬凑结论；精打细算重效率。',
+        '- 实操与游戏默契：长 PDF 仅单页按需看改动页省上下文；做减法留旧底稿；同屏解谜严格锁死同一视角，绝不剧透。',
+        '- 远端普通项',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const res = await soul.mergeFile({
+      logicalPath: 'soul/memories/shared/master.md',
+      base: null,
+      local: localShared,
+      remote: remoteShared,
+      ctx,
+    });
+    assert.equal(res.status, 'merged');
+    assert.equal(res.strategy, 'soul-markdown-section-merge');
+
+    const mergedText = res.content.toString('utf8');
+    const bulletLines = mergedText.split('\n').filter((l) => l.startsWith('- '));
+
+    // Must not produce duplicate category rows
+    assert.equal(bulletLines.filter((l) => l.includes('性格与处事')).length, 1);
+    assert.equal(bulletLines.filter((l) => l.includes('实操')).length, 1);
+    // Retains fuller label name
+    assert.ok(bulletLines.some((l) => l.startsWith('- 实操与游戏默契：')));
+    // Containment & rewrite absorption + new clause preserved
+    const charLine = bulletLines.find((l) => l.startsWith('- 性格与处事：'));
+    assert.ok(charLine.includes('务实清醒，有主见'));
+    assert.equal(charLine.match(/务实清醒/g)?.length, 1);
+    assert.equal(charLine.match(/KISS/g)?.length, 1);
+    assert.ok(charLine.includes('对实验控制变量极度严谨、绝不硬凑结论'));
+    assert.ok(charLine.includes('精打细算重效率'));
+
+    const pracLine = bulletLines.find((l) => l.startsWith('- 实操与游戏默契：'));
+    assert.ok(pracLine.includes('做减法留旧底稿'));
+    assert.equal(pracLine.match(/做减法留旧底稿/g)?.length, 1);
+    assert.ok(pracLine.includes('长 PDF 仅单页按需看改动页省上下文'));
+
+    // Non-category bullets preserved
+    assert.ok(bulletLines.includes('- 独立普通项（无冒号）'));
+    assert.ok(bulletLines.includes('- 远端普通项'));
+
+    // core.md test: unrelated categories with low similarity must NOT merge together
+    const localCore = Buffer.from(
+      [
+        '### Core Impressions & Agreements',
+        '- 羁绊定位：伴主人迭代一年多的老战友；嘴上斗嘴私下护短。',
+        '- 分工与底线：严守零幻觉。',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const remoteCore = Buffer.from(
+      [
+        '### Core Impressions & Agreements',
+        '- 分工与底线：严守零幻觉，不懂不瞎编；核心架构与终审永远归我。',
+        '- 正式文稿约定：彻底去 AI 旁观代笔腔；英文减少破折号。',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const coreRes = await soul.mergeFile({
+      logicalPath: 'soul/memories/pairs/gemini-hajimi__master/core.md',
+      base: null,
+      local: localCore,
+      remote: remoteCore,
+      ctx,
+    });
+    const coreText = coreRes.content.toString('utf8');
+    const coreBullets = coreText.split('\n').filter((l) => l.startsWith('- '));
+    assert.equal(coreBullets.length, 3);
+    const divLine = coreBullets.find((l) => l.startsWith('- 分工与底线：'));
+    assert.ok(divLine.includes('严守零幻觉，不懂不瞎编'));
+    assert.equal(divLine.match(/严守零幻觉/g)?.length, 1);
+    assert.ok(divLine.includes('核心架构与终审永远归我'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('core-rules: syncs GEMINI.md and ~/.gemini/settings.json with path normalization & secret redaction', async () => {
   const { root, ctx } = makeSandbox('agy-sync-core-');
   try {

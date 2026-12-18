@@ -16,6 +16,13 @@ function randomHex(bytes = 4) {
   return crypto.randomBytes(bytes).toString('hex');
 }
 
+function normalizeAutoSyncInterval(value, fallback = 15) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(180, Math.max(5, Math.round(n)));
+}
+
 /**
  * Load or initialize anonymous device settings.
  * Privacy rule: NEVER collects OS username or real hostname automatically.
@@ -38,6 +45,10 @@ export function loadSettings(paths) {
         ? existing.legacyHomeAliases.map(String).filter(Boolean)
         : [],
       customRules: Array.isArray(existing.customRules) ? existing.customRules : [],
+      dirtyReminderEnabled: existing.dirtyReminderEnabled !== undefined ? Boolean(existing.dirtyReminderEnabled) : true,
+      syncOnOpen: Boolean(existing.syncOnOpen),
+      autoSyncEnabled: Boolean(existing.autoSyncEnabled),
+      autoSyncIntervalMinutes: normalizeAutoSyncInterval(existing.autoSyncIntervalMinutes, 15),
     };
   }
 
@@ -51,6 +62,10 @@ export function loadSettings(paths) {
     maxRollbackSnapshots: 3,
     legacyHomeAliases: [],
     customRules: [],
+    dirtyReminderEnabled: true,
+    syncOnOpen: false,
+    autoSyncEnabled: false,
+    autoSyncIntervalMinutes: 15,
   };
   atomicWriteJson(paths.settingsFile, initial);
   return initial;
@@ -75,6 +90,12 @@ export function updateSettings(paths, patch) {
       ? { legacyHomeAliases: [...new Set(patch.legacyHomeAliases.map((s) => String(s).trim()).filter(Boolean))] }
       : {}),
     ...(Array.isArray(patch.customRules) ? { customRules: patch.customRules } : {}),
+    ...(patch.dirtyReminderEnabled !== undefined ? { dirtyReminderEnabled: Boolean(patch.dirtyReminderEnabled) } : {}),
+    ...(patch.syncOnOpen !== undefined ? { syncOnOpen: Boolean(patch.syncOnOpen) } : {}),
+    ...(patch.autoSyncEnabled !== undefined ? { autoSyncEnabled: Boolean(patch.autoSyncEnabled) } : {}),
+    ...(patch.autoSyncIntervalMinutes !== undefined
+      ? { autoSyncIntervalMinutes: normalizeAutoSyncInterval(patch.autoSyncIntervalMinutes, current.autoSyncIntervalMinutes) }
+      : {}),
   };
   atomicWriteJson(paths.settingsFile, next);
   return next;

@@ -11,6 +11,7 @@ const state = {
   pendingBundleBase64: null,
   conflictChoices: {},
   busy: false,
+  openAutoSyncTriggered: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -79,6 +80,8 @@ function setBusy(busy, label = '同步中...') {
   $('btnPreview').disabled = busy;
   $('btnPushOnly').disabled = busy;
   $('btnPullOnly').disabled = busy;
+  if ($('btnDirtySyncNow')) $('btnDirtySyncNow').disabled = busy;
+  if ($('btnDirtyCheck')) $('btnDirtyCheck').disabled = busy;
   $('syncSpinner').classList.toggle('spinning', busy);
   $('syncBtnLabel').textContent = busy ? label : '一键同步';
 }
@@ -110,6 +113,71 @@ function switchFormType(type) {
     $(`form-${t}`).classList.toggle('hidden', t !== type);
   }
   $('profileFormActions').classList.toggle('hidden', type === 'bundle');
+}
+
+function renderDirtyReminder(settings, localDirty) {
+  const bar = $('dirtyReminderBar');
+  const textEl = $('dirtyReminderText');
+  if (!bar || !textEl) return;
+
+  const enabled = settings?.dirtyReminderEnabled !== false;
+  if (!enabled || !localDirty?.hasChanges) {
+    bar.classList.add('hidden');
+    return;
+  }
+
+  const allChanged = [
+    ...(localDirty.added || []),
+    ...(localDirty.modified || []),
+    ...(localDirty.deleted || []),
+  ];
+  const samples = allChanged.slice(0, 2).map((p) => String(p).split('/').pop() || p);
+  const sampleHint = samples.length > 0
+    ? `（如 ${samples.join('、')}${localDirty.total > samples.length ? ' 等' : ''}）`
+    : '';
+  const verb = localDirty.neverSynced ? '尚未进行首次同步' : '尚未同步';
+  textEl.textContent = `检测到本机有 ${localDirty.total} 项记忆/配置变动${verb}${sampleHint}`;
+  bar.classList.remove('hidden');
+}
+
+function renderAutoSyncStatus(settings, autoSync) {
+  const pill = $('autoSyncStatus');
+  const box = $('s_autoSyncSummaryBox');
+  if (pill) {
+    if (autoSync?.running) {
+      pill.textContent = '自动同步中...';
+      pill.className = 'auto-sync-pill';
+    } else if (autoSync?.lastAutoStatus === 'conflicts') {
+      pill.textContent = '自动同步暂停：存在冲突';
+      pill.className = 'auto-sync-pill warn';
+    } else if (settings?.autoSyncEnabled) {
+      pill.textContent = `自动同步：每 ${settings.autoSyncIntervalMinutes || 15} 分钟`;
+      pill.className = 'auto-sync-pill ok';
+    } else if (settings?.syncOnOpen) {
+      pill.textContent = '打开面板时自动同步';
+      pill.className = 'auto-sync-pill';
+    } else {
+      pill.textContent = '';
+      pill.className = 'auto-sync-pill hidden';
+    }
+  }
+
+  if (box) {
+    if (autoSync?.lastAutoStatus === 'conflicts') {
+      box.textContent = autoSync.lastAutoSummary || '发现冲突，已暂停自动同步等待处理';
+    } else if (settings?.autoSyncEnabled) {
+      const base = `每 ${settings.autoSyncIntervalMinutes || 15} 分钟自动双向同步`;
+      box.textContent = autoSync?.lastAutoSyncAt
+        ? `${base} · 上次：${formatTime(autoSync.lastAutoSyncAt)}（${autoSync.lastAutoSummary || '已同步'}）`
+        : `${base} · 等待首次定时触发`;
+    } else if (autoSync?.lastAutoSyncAt) {
+      box.textContent = `未启用定时 · 上次自动同步：${formatTime(autoSync.lastAutoSyncAt)}（${autoSync.lastAutoSummary || autoSync.lastAutoStatus}）`;
+    } else if (settings?.syncOnOpen) {
+      box.textContent = '仅开启「打开面板时自动同步」';
+    } else {
+      box.textContent = '未启用定时自动同步';
+    }
+  }
 }
 
 function renderAll() {
@@ -251,6 +319,13 @@ function renderAll() {
   $('s_deviceLabel').value = data.settings.deviceLabel || '';
   $('s_maxRollbacks').value = data.settings.maxRollbackSnapshots || 3;
   $('s_legacyAliases').value = (data.settings.legacyHomeAliases || []).join(', ');
+  $('s_dirtyReminderEnabled').checked = data.settings.dirtyReminderEnabled !== false;
+  $('s_syncOnOpen').checked = Boolean(data.settings.syncOnOpen);
+  $('s_autoSyncEnabled').checked = Boolean(data.settings.autoSyncEnabled);
+  $('s_autoSyncIntervalMinutes').value = data.settings.autoSyncIntervalMinutes || 15;
+
+  renderDirtyReminder(data.settings, data.localDirty);
+  renderAutoSyncStatus(data.settings, data.autoSync);
 
   // Rollbacks
   const rbs = data.rollbacks || [];
@@ -469,6 +544,62 @@ async function refreshBootstrap() {
   }
 }
 
+async function refreshLocalStatusOnly({ silent = true } = {}) {
+  if (state.busy || !state.bootstrap) return;
+  try {
+    const res = await apiPost('/api/sync/local-status', {});
+    state.bootstrap.localDirty = res.localDirty;
+    state.bootstrap.autoSync = res.autoSync;
+    renderDirtyReminder(state.bootstrap.settings, res.localDirty);
+    renderAutoSyncStatus(state.bootstrap.settings, res.autoSync);
+    if (!silent) {
+      showBanner(
+        res.localDirty?.hasChanges ? 'warn' : 'ok',
+        res.localDirty?.hasChanges
+          ? `检测到 ${res.localDirty.total} 项本地变更尚未同步`
+          : '本机与同步账本一致，暂无未上传变更',
+      );
+    }
+  } catch (err) {
+    if (!silent) showBanner('err', `检测本地状态失败：${err.message}`);
+  }
+}
+
+async function maybeTriggerSyncOnOpen() {
+  if (state.openAutoSyncTriggered) return;
+  state.openAutoSyncTriggered = true;
+
+  const settings = state.bootstrap?.settings;
+  const profiles = state.bootstrap?.profiles || [];
+  if (!settings?.syncOnOpen || !settings?.activeProfileId || profiles.length === 0) return;
+  if (state.busy) return;
+
+  setBusy(true, '自动同步中...');
+  try {
+    const res = await apiPost('/api/sync/auto-trigger', { reason: 'open' });
+    if (res.autoSync && state.bootstrap) {
+      state.bootstrap.autoSync = res.autoSync;
+      renderAutoSyncStatus(state.bootstrap.settings, res.autoSync);
+    }
+    if (res.triggered && res.result) {
+      if (res.result.status === 'conflicts') {
+        renderPlan(res.result.plan, { title: '自动同步发现冲突（已暂停写入）', allowApply: false });
+        showBanner('warn', `打开时自动同步检测到 ${res.result.plan.conflicts.length} 处冲突，请选择保留方案后继续。`);
+      } else if (res.result.status === 'synced') {
+        const s = res.result.summary;
+        await refreshBootstrap();
+        if ((s.pushed || 0) + (s.pulled || 0) + (s.merged || 0) > 0) {
+          showBanner('ok', `打开面板已自动同步：上传 ${s.pushed} 项 · 拉取 ${s.pulled} 项 · 智能合并 ${s.merged} 项`);
+        }
+      }
+    }
+  } catch (err) {
+    showBanner('err', `打开时自动同步失败：${err.message}`);
+  } finally {
+    setBusy(false);
+  }
+}
+
 async function runSync(mode = 'bidirectional', resolutions = {}) {
   if (state.busy) return;
   const profileId = $('activeProfileSelect').value;
@@ -604,6 +735,8 @@ function bindEvents() {
   $('btnPushOnly').addEventListener('click', () => runSync('push'));
   $('btnPullOnly').addEventListener('click', () => runSync('pull'));
   $('btnRefresh').addEventListener('click', () => refreshBootstrap());
+  $('btnDirtySyncNow').addEventListener('click', () => runSync('bidirectional'));
+  $('btnDirtyCheck').addEventListener('click', () => refreshLocalStatusOnly({ silent: false }));
 
   $('activeProfileSelect').addEventListener('change', async (e) => {
     const val = e.target.value;
@@ -806,10 +939,16 @@ function bindEvents() {
         .value.split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+      const rawInterval = Number($('s_autoSyncIntervalMinutes').value || 15);
+      const clampedInterval = Math.min(180, Math.max(5, Math.round(Number.isFinite(rawInterval) ? rawInterval : 15)));
       await apiPost('/api/settings/update', {
         deviceLabel: $('s_deviceLabel').value.trim(),
         maxRollbackSnapshots: Number($('s_maxRollbacks').value || 3),
         legacyHomeAliases: aliases,
+        dirtyReminderEnabled: $('s_dirtyReminderEnabled').checked,
+        syncOnOpen: $('s_syncOnOpen').checked,
+        autoSyncEnabled: $('s_autoSyncEnabled').checked,
+        autoSyncIntervalMinutes: clampedInterval,
       });
       showBanner('ok', '设置已保存');
       await refreshBootstrap();
@@ -869,5 +1008,16 @@ async function applyPendingBundle(resolutions = {}) {
 }
 
 bindEvents();
-refreshBootstrap();
+setInterval(() => {
+  void refreshLocalStatusOnly({ silent: true });
+}, 60000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    void refreshLocalStatusOnly({ silent: true });
+  }
+});
+(async () => {
+  await refreshBootstrap();
+  await maybeTriggerSyncOnOpen();
+})();
 })();

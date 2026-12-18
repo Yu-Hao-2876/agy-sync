@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AGY Sync Studio</title>
   <script src="/preload.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=3" />
+  <link rel="stylesheet" href="/styles.css?v=4" />
 </head>
 <body>
   <div class="shell">
@@ -48,9 +48,24 @@
         <button id="btnPushOnly" class="btn btn-ghost btn-sm">仅上传</button>
         <button id="btnPullOnly" class="btn btn-ghost btn-sm">仅拉取</button>
         <button id="btnRefresh" class="btn btn-ghost btn-sm" title="重新扫描本机文件">刷新</button>
-        <span class="last-sync" id="lastSyncInfo">尚未配置同步目标</span>
+        <div class="sync-meta-group">
+          <span class="auto-sync-pill hidden" id="autoSyncStatus"></span>
+          <span class="last-sync" id="lastSyncInfo">尚未配置同步目标</span>
+        </div>
       </div>
     </header>
+
+    <!-- Local Unsynced Changes Reminder -->
+    <div id="dirtyReminderBar" class="dirty-bar hidden" role="status">
+      <div class="dirty-bar-text">
+        <span class="dirty-dot" aria-hidden="true"></span>
+        <span id="dirtyReminderText">检测到本机有未同步变更</span>
+      </div>
+      <div class="dirty-bar-actions">
+        <button id="btnDirtyCheck" class="btn btn-ghost btn-xs" type="button">刷新检测</button>
+        <button id="btnDirtySyncNow" class="btn btn-warn btn-xs" type="button">立即同步</button>
+      </div>
+    </div>
 
     <!-- Toast / Inline Alert -->
     <div id="banner" class="banner hidden" role="status"></div>
@@ -277,6 +292,44 @@
             <span>历史旧家目录别名（逗号分隔，自动归一化为 {{AGY_HOME}}）</span>
             <input id="s_legacyAliases" type="text" placeholder="例如：C:\Users\OldUser, /Users/OldMac" />
           </label>
+          <div class="settings-divider"></div>
+          <div class="card-head">
+            <h2>自动同步与变更提醒</h2>
+            <span class="muted" id="s_autoSyncRuntimeHint">仅在面板打开期间轻量运行，不驻留后台</span>
+          </div>
+          <div class="toggle-list">
+            <label class="toggle-item">
+              <input id="s_dirtyReminderEnabled" type="checkbox" checked />
+              <div>
+                <div class="toggle-title">启用本地未上传变更提醒</div>
+                <div class="toggle-desc">纯本地比对账本与文件哈希，零网络与零额外 Token 开销</div>
+              </div>
+            </label>
+            <label class="toggle-item">
+              <input id="s_syncOnOpen" type="checkbox" />
+              <div>
+                <div class="toggle-title">打开面板时自动同步一次</div>
+                <div class="toggle-desc">打开 Sync Studio 且存在有效非便携包目标、无未解决冲突时触发双向合并</div>
+              </div>
+            </label>
+            <label class="toggle-item">
+              <input id="s_autoSyncEnabled" type="checkbox" />
+              <div>
+                <div class="toggle-title">面板开启期间定时自动同步</div>
+                <div class="toggle-desc">按设定间隔自动执行双向合并，遇冲突立即暂停保留现场，绝不强制覆盖</div>
+              </div>
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>定时自动同步间隔（分钟，5–180）</span>
+              <input id="s_autoSyncIntervalMinutes" type="number" min="5" max="180" value="15" />
+            </label>
+            <div class="field">
+              <span>当前自动同步状态</span>
+              <div class="status-readonly" id="s_autoSyncSummaryBox">未启用定时自动同步</div>
+            </div>
+          </div>
           <div class="row-end">
             <button id="btnSaveSettings" class="btn btn-primary btn-sm">保存设置</button>
           </div>
