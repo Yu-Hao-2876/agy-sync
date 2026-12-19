@@ -23,7 +23,7 @@ import {
   loadResumeHistory,
   setSourceDismissed,
 } from '../src/core/conversation-lineage.mjs';
-import { createSyncController } from '../sidecars/sync_studio/main.mjs';
+import { computeLocalDirty, createSyncController } from '../sidecars/sync_studio/main.mjs';
 import { executeSync } from '../src/core/sync-engine.mjs';
 import { createTransport } from '../src/transports/index.mjs';
 import { listSyncedConversationHandoffs, loadSyncedConversationHandoff } from '../src/modules/conversations.mjs';
@@ -649,6 +649,61 @@ test('single relay baton lifecycle: prevents duplicate [续] prefixes, supersede
     } finally {
       apiA.dispose();
     }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('orphaned peer handoff cache: never triggers false dirty reminder and is pruned locally instead of re-pushed to cloud', async () => {
+  const root = makeTempDir('agy-sync-conv-orphan-');
+  try {
+    const cloudDir = path.join(root, 'Cloud');
+    fs.mkdirSync(cloudDir, { recursive: true });
+
+    const pathsB = resolveAgyPaths({
+      homeDir: path.join(root, 'MachineB'),
+      dataDir: path.join(root, 'MachineB', '.sync-data'),
+    });
+    const settingsB = updateSettings(pathsB, { deviceLabel: 'Desktop-B', selectedConversationIds: [] });
+    const profB = upsertProfile(pathsB, { name: 'Cloud', type: 'folder', config: { dirPath: cloudDir, slotName: 'slot' } });
+    const tB = createTransport(getProfileWithCredentials(pathsB, profB.id), { gitWorkspacesDir: pathsB.gitWorkspacesDir });
+
+    // Initial clean sync establishes empty cloud & ledger
+    const initRes = await executeSync({ paths: pathsB, settings: settingsB, profile: profB, transport: tB });
+    assert.equal(initRes.status, 'synced');
+
+    // Simulate an orphaned peer handoff cache lingering in synced-conversations/ while absent from both ledger & cloud
+    const orphanId = 'orphan-peer-conv-001';
+    const syncedDir = path.join(pathsB.dataDir, 'synced-conversations');
+    fs.mkdirSync(syncedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(syncedDir, `${orphanId}.handoff.json`),
+      JSON.stringify({
+        schemaVersion: 1,
+        format: HANDOFF_FORMAT,
+        conversationId: orphanId,
+        sourceDeviceId: 'dev_other_machine',
+        sourceDeviceLabel: 'Office-Laptop',
+        exportedAt: '2026-12-18T05:52:28Z',
+        metadata: { title: 'Stale Peer Session', stepCount: 10 },
+      }, null, 2) + '\n',
+      'utf8',
+    );
+
+    // 1. computeLocalDirty MUST ignore peer-owned remote caches (zero false "1 unsynced change" reminder)
+    const dirty = await computeLocalDirty({ paths: pathsB, settings: settingsB, profile: profB });
+    assert.equal(dirty.hasChanges, false);
+    assert.equal(dirty.total, 0);
+
+    // 2. Bidirectional sync MUST prune the orphaned cache locally and NEVER re-push it to cloud
+    const syncRes = await executeSync({ paths: pathsB, settings: settingsB, profile: profB, transport: tB });
+    assert.equal(syncRes.status, 'synced');
+    assert.equal(syncRes.summary.pushed, 0, 'Must never re-push orphaned peer cache back to cloud');
+    assert.equal(syncRes.summary.deletedLocal, 1, 'Should quietly prune orphaned peer cache locally');
+    assert.equal(listSyncedConversationHandoffs(pathsB).length, 0);
+
+    const cloudManifest = await tB.readManifest();
+    assert.equal(cloudManifest.files[`conversations/${orphanId}.handoff.json`], undefined);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

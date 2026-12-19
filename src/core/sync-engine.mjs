@@ -170,6 +170,17 @@ export async function planSync({
 
     // Case 2: Only exists locally
     if (local && !remoteMeta) {
+      // Peer-owned read-only handoff caches must NEVER be re-pushed back to cloud when absent remotely.
+      // Clean up orphaned/revoked peer caches quietly on bidirectional/pull sync regardless of ledger state.
+      if (local.isRemoteCache) {
+        if (mode === 'push') {
+          actions.push({ type: 'skip', logicalPath, moduleId, size: local.size, reason: 'remote-cache-not-owned' });
+        } else {
+          actions.push({ type: 'delete-local', logicalPath, moduleId, size: local.size, reason: 'remote-owner-revoked' });
+        }
+        continue;
+      }
+
       if (mode === 'pull') {
         // Protective rule: never silently delete local user files during pull
         actions.push({ type: 'skip', logicalPath, moduleId, size: local.size, reason: 'local-only-preserved' });
@@ -185,9 +196,7 @@ export async function planSync({
         remoteManifest.enabledModules.includes(moduleId)
       ) {
         const resChoice = resolutions[logicalPath];
-        if (local.isRemoteCache) {
-          actions.push({ type: 'delete-local', logicalPath, moduleId, size: local.size, reason: 'remote-owner-revoked' });
-        } else if (resChoice === 'keep-local') {
+        if (resChoice === 'keep-local') {
           actions.push({ type: 'push', logicalPath, moduleId, size: local.size, reason: 'resolved-keep-local' });
         } else if (resChoice === 'take-remote') {
           actions.push({ type: 'delete-local', logicalPath, moduleId, size: local.size, reason: 'resolved-delete-local' });
