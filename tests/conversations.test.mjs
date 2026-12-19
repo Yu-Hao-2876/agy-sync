@@ -17,13 +17,11 @@ import {
   listLocalProjects,
   matchLocalProject,
   resumeConversation,
-  mergeAndResumeConversations,
 } from '../src/core/conversation-resume.mjs';
 import {
-  analyzeSyncedHandoffs,
+  classifySyncedHandoffs,
   loadResumeHistory,
   setSourceDismissed,
-  getLocalConversationLineage,
 } from '../src/core/conversation-lineage.mjs';
 import { createSyncController } from '../sidecars/sync_studio/main.mjs';
 import { executeSync } from '../src/core/sync-engine.mjs';
@@ -342,19 +340,90 @@ test('conversation migration e2e: syncs selected conversation across two machine
     assert.equal(resumed.created, true);
     assert.equal(resumed.conversationId, 'resumed-conv-001');
     assert.equal(resumed.matchedProject?.projectId, 'proj-b');
+    assert.ok(resumed.briefPath && fs.existsSync(resumed.briefPath), 'HANDOFF.md brief should be materialized');
     assert.equal(resumed.artifactPaths.length, 1);
     assert.ok(fs.existsSync(resumed.artifactPaths[0].absPath));
     assert.equal(capturedReq.url, 'http://127.0.0.1:19999/product.v1.ConversationService/CreateConversation');
     assert.equal(capturedReq.headers['x-antigravity-csrf-token'], 'csrf-xyz');
     assert.equal(capturedReq.body.projectId, 'proj-b');
     assert.ok(capturedReq.body.title.startsWith('[续]'));
-    assert.ok(capturedReq.body.prompt[0].text.includes('Implement compactor'));
+    // Lean pointer prompt should stay ultra-compact and point to HANDOFF.md instead of dumping full transcripts
+    assert.ok(resumed.promptTokens < 450, `Expected lean pointer prompt (<450 tokens), got ${resumed.promptTokens}`);
+    assert.ok(capturedReq.body.prompt[0].text.includes('HANDOFF.md'));
+    const briefText = fs.readFileSync(resumed.briefPath, 'utf8');
+    assert.ok(briefText.includes('Implement compactor'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('conversation-lineage: resume hides completed handoff, surfaces remote updates, and supports dismiss/restore', async () => {
+test('conversations ownership isolation: two devices never delete each other handoffs during repeated syncs, while owner revoke propagates cleanly', async () => {
+  const root = makeTempDir('agy-sync-conv-own-');
+  try {
+    const cloudDir = path.join(root, 'Cloud');
+    fs.mkdirSync(cloudDir, { recursive: true });
+
+    const convA1 = 'conv-machine-a-001';
+    const convA2 = 'conv-machine-a-002';
+    const convB1 = 'conv-machine-b-001';
+
+    const { paths: pathsA } = seedConversationFixture(path.join(root, 'MachineA'), { convId: convA1 });
+    // Add a second conversation on Machine A
+    const brainA2 = path.join(pathsA.antigravityDir, 'brain', convA2);
+    fs.mkdirSync(path.join(brainA2, '.system_generated', 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(pathsA.antigravityDir, 'annotations', `${convA2}.pbtxt`), 'title: "NewGame Setup"\n', 'utf8');
+    fs.writeFileSync(
+      path.join(brainA2, '.system_generated', 'logs', 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-19T01:00:00Z', content: 'Init NewGame' })}\n`,
+      'utf8',
+    );
+
+    const { paths: pathsB } = seedConversationFixture(path.join(root, 'MachineB'), { convId: convB1 });
+
+    const settingsA = updateSettings(pathsA, { deviceLabel: 'Desktop-A', selectedConversationIds: [convA1, convA2] });
+    const profA = upsertProfile(pathsA, { name: 'Cloud', type: 'folder', config: { dirPath: cloudDir, slotName: 'slot' } });
+    const tA = createTransport(getProfileWithCredentials(pathsA, profA.id), { gitWorkspacesDir: pathsA.gitWorkspacesDir });
+
+    const settingsB = updateSettings(pathsB, { deviceLabel: 'Laptop-B', selectedConversationIds: [convB1] });
+    const profB = upsertProfile(pathsB, { name: 'Cloud', type: 'folder', config: { dirPath: cloudDir, slotName: 'slot' } });
+    const tB = createTransport(getProfileWithCredentials(pathsB, profB.id), { gitWorkspacesDir: pathsB.gitWorkspacesDir });
+
+    // Round 1: A pushes A1 & A2
+    const r1 = await executeSync({ paths: pathsA, settings: settingsA, profile: profA, transport: tA });
+    assert.equal(r1.status, 'synced');
+
+    // Round 2: B syncs (pulls A1 & A2, pushes B1)
+    const r2 = await executeSync({ paths: pathsB, settings: settingsB, profile: profB, transport: tB });
+    assert.equal(r2.status, 'synced');
+
+    // Round 3: B syncs AGAIN without selecting A1 & A2 -> MUST NOT delete A1 & A2 from cloud!
+    const r3 = await executeSync({ paths: pathsB, settings: settingsB, profile: profB, transport: tB });
+    assert.equal(r3.status, 'synced');
+    assert.equal(r3.summary.deletedRemote, 0, 'Device B must never delete Device A handoffs');
+
+    // Round 4: A syncs -> MUST NOT have deleted-on-remote conflict, and pulls B1 cleanly
+    const r4 = await executeSync({ paths: pathsA, settings: settingsA, profile: profA, transport: tA });
+    assert.equal(r4.status, 'synced');
+    const syncedOnA = listSyncedConversationHandoffs(pathsA).map((h) => h.conversationId);
+    const syncedOnB = listSyncedConversationHandoffs(pathsB).map((h) => h.conversationId);
+    assert.ok(syncedOnA.includes(convB1));
+    assert.ok(syncedOnB.includes(convA1) && syncedOnB.includes(convA2));
+
+    // Round 5: Device A explicitly unchecks convA2 -> cloud deletes convA2, and Device B cleans up local cache cleanly
+    const settingsA2 = updateSettings(pathsA, { selectedConversationIds: [convA1] });
+    const r5 = await executeSync({ paths: pathsA, settings: settingsA2, profile: profA, transport: tA });
+    assert.equal(r5.status, 'synced');
+    const r6 = await executeSync({ paths: pathsB, settings: settingsB, profile: profB, transport: tB });
+    assert.equal(r6.status, 'synced');
+    const syncedOnBAfterRevoke = listSyncedConversationHandoffs(pathsB).map((h) => h.conversationId);
+    assert.ok(syncedOnBAfterRevoke.includes(convA1));
+    assert.ok(!syncedOnBAfterRevoke.includes(convA2), 'Revoked handoff from owner should be cleaned on peer');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('conversation resume ledger: hides completed handoff, resurfaces remote updates, and supports dismiss/restore via API', async () => {
   const root = makeTempDir('agy-sync-conv-state-');
   try {
     const cloudDir = path.join(root, 'Cloud');
@@ -376,308 +445,77 @@ test('conversation-lineage: resume hides completed handoff, surfaces remote upda
     await executeSync({ paths: pathsB, settings: settingsB, profile: profB, transport: tB });
 
     // Before resume: actionable pending
-    let analysis = analyzeSyncedHandoffs({
+    let classified = classifySyncedHandoffs({
       syncedHandoffs: listSyncedConversationHandoffs(pathsB),
       settings: settingsB,
       resumeHistory: loadResumeHistory(pathsB),
     });
-    assert.equal(analysis.counts.actionable, 1);
-    assert.equal(analysis.items[0].resumeStatus, 'pending');
+    assert.equal(classified.counts.actionable, 1);
+    assert.equal(classified.items[0].resumeStatus, 'pending');
 
-    // Resume on Machine B
-    const handoffB = loadSyncedConversationHandoff(pathsB, convId);
-    const mockFetch = async () => ({
-      ok: true,
-      status: 200,
-      async json() {
-        return { conversation: { conversationId: 'conv-b-resumed-01' } };
-      },
-    });
-    const resumed = await resumeConversation({
-      paths: pathsB,
+    // Resume via Sidecar API controller
+    const api = createSyncController({
+      homeDir: pathsB.homeDir,
+      dataDir: pathsB.dataDir,
       env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:19999', ANTIGRAVITY_CSRF_TOKEN: 'tok' },
-      handoff: handoffB,
-      mode: 'create',
-      fetchImpl: mockFetch,
-    });
-    assert.equal(resumed.created, true);
-
-    // After resume: moved out of actionable list into archived "resumed"
-    analysis = analyzeSyncedHandoffs({
-      syncedHandoffs: listSyncedConversationHandoffs(pathsB),
-      settings: settingsB,
-      resumeHistory: loadResumeHistory(pathsB),
-    });
-    assert.equal(analysis.counts.actionable, 0);
-    assert.equal(analysis.items[0].resumeStatus, 'resumed');
-    assert.equal(analysis.items[0].resumedInfo?.localConversationId, 'conv-b-resumed-01');
-
-    // Lineage recorded on Machine B for the newly created local conversation
-    const linB = getLocalConversationLineage(pathsB, 'conv-b-resumed-01');
-    assert.equal(linB?.rootId, convId);
-    assert.equal(linB?.parents.length, 1);
-    assert.equal(linB?.parents[0].conversationId, convId);
-
-    // Machine A progresses with new turns beyond step 42 and re-syncs
-    const logA = path.join(pathsA.antigravityDir, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
-    fs.appendFileSync(
-      logA,
-      `${JSON.stringify({
-        step_index: 45,
-        type: 'USER_INPUT',
-        source: 'USER_EXPLICIT',
-        created_at: '2026-12-19T08:00:00Z',
-        content: 'Add edge case check for empty branch',
-      })}\n${JSON.stringify({
-        step_index: 46,
-        type: 'PLANNER_RESPONSE',
-        created_at: '2026-12-19T08:01:00Z',
-        content: 'Added empty branch check.',
-      })}\n`,
-      'utf8',
-    );
-    await executeSync({ paths: pathsA, settings: settingsA, profile: profA, transport: tA });
-    await executeSync({ paths: pathsB, settings: settingsB, profile: profB, transport: tB });
-
-    // Machine B now sees source update resurface in actionable list with deltaSteps > 0
-    analysis = analyzeSyncedHandoffs({
-      syncedHandoffs: listSyncedConversationHandoffs(pathsB),
-      settings: settingsB,
-      resumeHistory: loadResumeHistory(pathsB),
-    });
-    assert.equal(analysis.counts.actionable, 1);
-    assert.equal(analysis.items[0].resumeStatus, 'updated');
-    assert.ok(analysis.items[0].deltaSteps > 0);
-
-    // Manual dismiss & restore
-    const updatedHandoff = loadSyncedConversationHandoff(pathsB, convId);
-    setSourceDismissed(pathsB, { conversationId: convId, dismissed: true, handoff: updatedHandoff });
-    analysis = analyzeSyncedHandoffs({
-      syncedHandoffs: listSyncedConversationHandoffs(pathsB),
-      settings: settingsB,
-      resumeHistory: loadResumeHistory(pathsB),
-    });
-    assert.equal(analysis.counts.actionable, 0);
-    assert.equal(analysis.items[0].resumeStatus, 'dismissed');
-
-    setSourceDismissed(pathsB, { conversationId: convId, dismissed: false, handoff: updatedHandoff });
-    analysis = analyzeSyncedHandoffs({
-      syncedHandoffs: listSyncedConversationHandoffs(pathsB),
-      settings: settingsB,
-      resumeHistory: loadResumeHistory(pathsB),
-    });
-    assert.equal(analysis.counts.actionable, 1);
-    assert.equal(analysis.items[0].resumeStatus, 'updated');
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('conversation-lineage & merge: detects fast-forward relay vs true dual-machine fork and executes zero-LLM merge resume', async () => {
-  const root = makeTempDir('agy-sync-conv-fork-');
-  try {
-    const cloudDir = path.join(root, 'Cloud');
-    fs.mkdirSync(cloudDir, { recursive: true });
-
-    const convA = 'conv-stellarator-a01';
-    const convB = 'conv-stellarator-b02';
-    const { paths: pathsA } = seedConversationFixture(path.join(root, 'MachineA'), {
-      convId: convA,
-      title: 'Stellarator Coil Optimization',
-    });
-    const pathsB = resolveAgyPaths({
-      homeDir: path.join(root, 'MachineB'),
-      dataDir: path.join(root, 'MachineB', '.sync-data'),
-    });
-
-    // Step 1: Machine A syncs convA to cloud
-    const settingsA = updateSettings(pathsA, { deviceLabel: 'Lab-Desktop', selectedConversationIds: [convA] });
-    const profA = upsertProfile(pathsA, { name: 'Cloud', type: 'folder', config: { dirPath: cloudDir, slotName: 'slot' } });
-    const tA = createTransport(getProfileWithCredentials(pathsA, profA.id), { gitWorkspacesDir: pathsA.gitWorkspacesDir });
-    await executeSync({ paths: pathsA, settings: settingsA, profile: profA, transport: tA });
-
-    // Step 2: Machine B pulls convA and resumes -> creates convB
-    const settingsB0 = updateSettings(pathsB, { deviceLabel: 'Dorm-Laptop' });
-    const profB = upsertProfile(pathsB, { name: 'Cloud', type: 'folder', config: { dirPath: cloudDir, slotName: 'slot' } });
-    const tB = createTransport(getProfileWithCredentials(pathsB, profB.id), { gitWorkspacesDir: pathsB.gitWorkspacesDir });
-    await executeSync({ paths: pathsB, settings: settingsB0, profile: profB, transport: tB });
-
-    const handoffAOnB = loadSyncedConversationHandoff(pathsB, convA);
-    const resumeRes = await resumeConversation({
-      paths: pathsB,
-      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:19999', ANTIGRAVITY_CSRF_TOKEN: 'tok' },
-      handoff: handoffAOnB,
-      mode: 'create',
       fetchImpl: async () => ({
         ok: true,
         status: 200,
         async json() {
-          return { conversation: { conversationId: convB } };
+          return { conversation: { conversationId: 'conv-b-resumed-01' } };
         },
       }),
     });
-    assert.equal(resumeRes.conversationId, convB);
-
-    // Seed Machine B's local brain for convB (simulating follow-up conversation on B, modifying overlapping file)
-    const wsB = path.join(root, 'MachineB', 'Work', 'DemoRepo');
-    fs.mkdirSync(wsB, { recursive: true });
-    const brainB = path.join(pathsB.antigravityDir, 'brain', convB);
-    fs.mkdirSync(path.join(brainB, '.system_generated', 'logs'), { recursive: true });
-    fs.mkdirSync(path.join(pathsB.antigravityDir, 'annotations'), { recursive: true });
-    fs.writeFileSync(path.join(pathsB.antigravityDir, 'annotations', `${convB}.pbtxt`), 'title: "[续] Stellarator Coil Optimization"\n', 'utf8');
-    fs.writeFileSync(path.join(brainB, 'implementation_plan.md'), '# Branch B Plan\nAdd GPU visualization in plot.py and tune solver.py.\n', 'utf8');
-    const transcriptB = [
-      {
-        step_index: 0,
-        type: 'USER_INPUT',
-        source: 'USER_EXPLICIT',
-        created_at: '2026-12-19T01:00:00Z',
-        content: resumeRes.prompt,
-      },
-      {
-        step_index: 1,
-        type: 'PLANNER_RESPONSE',
-        created_at: '2026-12-19T01:00:30Z',
-        content: '已接手上下文。',
-      },
-      {
-        step_index: 2,
-        type: 'USER_INPUT',
-        source: 'USER_EXPLICIT',
-        created_at: '2026-12-19T02:00:00Z',
-        content: '在笔记本端把磁场可视化 plot.py 加上，并顺手微调了 src/compactor.mjs 的边界条件',
-      },
-      {
-        step_index: 3,
-        type: 'PLANNER_RESPONSE',
-        created_at: '2026-12-19T02:05:00Z',
-        content: '已完成 plot.py 可视化，并调整了 src/compactor.mjs。',
-        tool_calls: [
-          { name: 'write_file', arguments: { Path: path.join(wsB, 'src', 'compactor.mjs') } },
-          { name: 'write_file', arguments: { Path: path.join(wsB, 'src', 'plot.py') } },
-          { name: 'update_focus', arguments: { focus: '完成磁场可视化与边界微调' } },
-        ],
-      },
-    ];
-    fs.writeFileSync(
-      path.join(brainB, '.system_generated', 'logs', 'transcript.jsonl'),
-      `${transcriptB.map((r) => JSON.stringify(r)).join('\n')}\n`,
-      'utf8',
-    );
-
-    // Machine B selects convB and syncs back to cloud -> Fast-forward case first!
-    const settingsB = updateSettings(pathsB, { selectedConversationIds: [convB] });
-    await executeSync({ paths: pathsB, settings: settingsB, profile: profB, transport: tB });
-    await executeSync({ paths: pathsA, settings: settingsA, profile: profA, transport: tA });
-
-    // Before Machine A makes new progress: convA is cleanly superseded by convB (no fork!)
-    const localConvsB = await listLocalConversations({ paths: pathsB });
-    const ffAnalysis = analyzeSyncedHandoffs({
-      syncedHandoffs: listSyncedConversationHandoffs(pathsB),
-      localConversations: localConvsB,
-      settings: settingsB,
-      resumeHistory: loadResumeHistory(pathsB),
-    });
-    assert.equal(ffAnalysis.divergedThreads.length, 0);
-    const aItemFF = ffAnalysis.items.find((i) => i.handoff.conversationId === convA);
-    assert.equal(aItemFF?.resumeStatus, 'superseded');
-    assert.equal(aItemFF?.supersededBy?.conversationId, convB);
-
-    // Step 3: Machine A ALSO continues chatting on convA (past step 42) -> TRUE FORK!
-    const logA = path.join(pathsA.antigravityDir, 'brain', convA, '.system_generated', 'logs', 'transcript.jsonl');
-    fs.appendFileSync(
-      logA,
-      `${JSON.stringify({
-        step_index: 48,
-        type: 'USER_INPUT',
-        source: 'USER_EXPLICIT',
-        created_at: '2026-12-19T03:00:00Z',
-        content: '台式机这边重构了 src/compactor.mjs 的流式缓冲，并新增了 mesh.py 网格生成',
-      })}\n${JSON.stringify({
-        step_index: 49,
-        type: 'PLANNER_RESPONSE',
-        created_at: '2026-12-19T03:05:00Z',
-        content: '已完成台式机侧流式缓冲重构和 mesh.py。',
-        tool_calls: [
-          { name: 'edit_file', arguments: { Path: path.join(root, 'MachineA', 'Work', 'DemoRepo', 'src', 'compactor.mjs') } },
-          { name: 'write_file', arguments: { Path: path.join(root, 'MachineA', 'Work', 'DemoRepo', 'src', 'mesh.py') } },
-        ],
-      })}\n`,
-      'utf8',
-    );
-    await executeSync({ paths: pathsA, settings: settingsA, profile: profA, transport: tA });
-    await executeSync({ paths: pathsB, settings: settingsB, profile: profB, transport: tB });
-
-    // Now Machine B detects the diverged thread (convA from cloud + convB from local machine!)
-    const forkAnalysis = analyzeSyncedHandoffs({
-      syncedHandoffs: listSyncedConversationHandoffs(pathsB),
-      localConversations: await listLocalConversations({ paths: pathsB }),
-      settings: settingsB,
-      resumeHistory: loadResumeHistory(pathsB),
-    });
-    assert.equal(forkAnalysis.divergedThreads.length, 1);
-    assert.equal(forkAnalysis.divergedThreads[0].branchCount, 2);
-    assert.ok(forkAnalysis.divergedThreads[0].branchIds.includes(convA));
-    assert.ok(forkAnalysis.divergedThreads[0].branchIds.includes(convB));
-
-    // Step 4: Execute zero-LLM merge-resume via Sidecar API handler
-    let mergedReq = null;
-    const api = createSyncController({
-      homeDir: pathsB.homeDir,
-      dataDir: pathsB.dataDir,
-      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:19999', ANTIGRAVITY_CSRF_TOKEN: 'tok-merge' },
-      fetchImpl: async (url, init) => {
-        mergedReq = { url, body: JSON.parse(init.body) };
-        return {
-          ok: true,
-          status: 200,
-          async json() {
-            return { conversation: { conversationId: 'conv-merged-003' } };
-          },
-        };
-      },
-    });
     try {
+      const resResp = await api.dispatchPost('/api/conversations/resume', { conversationId: convId, mode: 'create' });
+      assert.equal(resResp.status, 200);
+      assert.equal(resResp.json.result.created, true);
 
-    const previewResp = await api.dispatchPost('/api/conversations/merge-preview', {
-      conversationIds: [convA, convB],
-    });
-    assert.equal(previewResp.status, 200);
-    assert.equal(previewResp.json.result.branchCount, 2);
-    assert.ok(
-      previewResp.json.result.overlappingFiles.some((ov) => ov.file.includes('compactor.mjs')),
-      'Should flag overlapping modified file compactor.mjs',
-    );
-    assert.ok(previewResp.json.result.prompt.includes('跨分支重叠修改文件预警'));
-    assert.ok(!previewResp.json.result.prompt.includes('# 跨设备对话无缝交接（AGY Sync'), 'Bootstrap prompt noise should be filtered out');
+      // After resume: moved out of actionable list into archived "resumed"
+      let listResp = await api.dispatchPost('/api/conversations/list', {});
+      assert.equal(listResp.status, 200);
+      assert.equal(listResp.json.counts.actionable, 0);
+      assert.equal(listResp.json.syncedHandoffs[0].resumeStatus, 'resumed');
+      assert.equal(listResp.json.syncedHandoffs[0].resumedInfo?.localConversationId, 'conv-b-resumed-01');
 
-    const mergeResp = await api.dispatchPost('/api/conversations/merge-resume', {
-      conversationIds: [convA, convB],
-      mode: 'create',
-    });
-    assert.equal(mergeResp.status, 200);
-    assert.equal(mergeResp.json.result.created, true);
-    assert.equal(mergeResp.json.result.conversationId, 'conv-merged-003');
-    assert.ok(mergeResp.json.result.title.startsWith('[合]'));
-    assert.equal(mergeResp.json.result.artifactPaths.length, 2, 'Both same-named implementation_plan.md should be isolated into separate branch dirs');
-    assert.notEqual(
-      mergeResp.json.result.artifactPaths[0].absPath,
-      mergeResp.json.result.artifactPaths[1].absPath,
-    );
-    assert.ok(fs.existsSync(mergeResp.json.result.artifactPaths[0].absPath));
-    assert.ok(fs.existsSync(mergeResp.json.result.artifactPaths[1].absPath));
-    assert.ok(mergedReq.body.tags.includes('agy-sync-merge'));
+      // Machine A progresses beyond step 42 and re-syncs
+      const logA = path.join(pathsA.antigravityDir, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl');
+      fs.appendFileSync(
+        logA,
+        `${JSON.stringify({
+          step_index: 45,
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          created_at: '2026-12-19T08:00:00Z',
+          content: 'Add edge case check for empty branch',
+        })}\n${JSON.stringify({
+          step_index: 46,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-19T08:01:00Z',
+          content: 'Added empty branch check.',
+        })}\n`,
+        'utf8',
+      );
+      await executeSync({ paths: pathsA, settings: settingsA, profile: profA, transport: tA });
+      await executeSync({ paths: pathsB, settings: settingsB, profile: profB, transport: tB });
 
-    // Verify merged conversation lineage has 2 parents and both old branches are now marked resumed
-    const mergedLin = getLocalConversationLineage(pathsB, 'conv-merged-003');
-    assert.equal(mergedLin?.kind, 'merge');
-    assert.equal(mergedLin?.parents.length, 2);
+      // Machine B sees source update resurface in actionable list with deltaSteps > 0
+      listResp = await api.dispatchPost('/api/conversations/list', {});
+      assert.equal(listResp.json.counts.actionable, 1);
+      assert.equal(listResp.json.syncedHandoffs[0].resumeStatus, 'updated');
+      assert.ok(listResp.json.syncedHandoffs[0].deltaSteps > 0);
 
-    const listAfter = await api.dispatchPost('/api/conversations/list', {});
-    assert.equal(listAfter.status, 200);
-    assert.equal(listAfter.json.counts.actionable, 0);
-    const aAfter = listAfter.json.syncedHandoffs.find((h) => h.conversationId === convA);
-    assert.equal(aAfter?.resumeStatus, 'resumed');
+      // Manual dismiss & restore via API
+      const disResp = await api.dispatchPost('/api/conversations/dismiss', { conversationId: convId, dismissed: true });
+      assert.equal(disResp.status, 200);
+      listResp = await api.dispatchPost('/api/conversations/list', {});
+      assert.equal(listResp.json.counts.actionable, 0);
+      assert.equal(listResp.json.syncedHandoffs[0].resumeStatus, 'dismissed');
+
+      await api.dispatchPost('/api/conversations/dismiss', { conversationId: convId, dismissed: false });
+      listResp = await api.dispatchPost('/api/conversations/list', {});
+      assert.equal(listResp.json.counts.actionable, 1);
+      assert.equal(listResp.json.syncedHandoffs[0].resumeStatus, 'updated');
     } finally {
       api.dispose();
     }

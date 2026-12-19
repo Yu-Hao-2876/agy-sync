@@ -134,17 +134,20 @@
       <section id="tab-conversations" class="tab-panel">
         <div class="card">
           <div class="card-head">
-            <h2>Compact 压缩档位（0 LLM 耗费）</h2>
-            <button id="btnConvRefresh" class="btn btn-ghost btn-xs" type="button">刷新列表</button>
+            <h2>跨机对话迁移（极简省 Token）</h2>
+            <div class="conv-head-actions">
+              <button id="btnConvSyncNow" class="btn btn-primary btn-xs" type="button">立即同步</button>
+              <button id="btnConvRefresh" class="btn btn-ghost btn-xs" type="button">刷新</button>
+            </div>
           </div>
-          <p class="hint">流式提炼任务进度、改动文件、关键 Artifacts 与分级对话记忆，自动剔除系统注入与冗长工具日志，单条通常压至 5–30 KB。</p>
+          <p class="hint">每台电脑各自勾选要分享的对话，互不覆盖删除；接续时将详细摘要落盘为本地 <code>HANDOFF.md</code>，首轮仅发送 ~200 Token 精简指针供按需查阅。</p>
           <div class="grid-2">
             <label class="field">
-              <span>压缩预算档位</span>
+              <span>简报详细度（存入 HANDOFF.md）</span>
               <select id="convCompactSelect" class="select">
-                <option value="ultra">超省 Token (~1K)</option>
+                <option value="ultra">精简 (~1K)</option>
                 <option value="balanced" selected>均衡推荐 (~2.5K)</option>
-                <option value="detailed">高保真 (~5K)</option>
+                <option value="detailed">详细 (~5K)</option>
               </select>
             </label>
             <label class="field">
@@ -157,49 +160,35 @@
         <!-- Preview Drawer Card -->
         <div id="convPreviewCard" class="card hidden">
           <div class="card-head">
-            <h2 id="convPreviewTitle">Compact 交接预览</h2>
+            <h2 id="convPreviewTitle">交接简报预览</h2>
             <button id="btnCloseConvPreview" class="btn-icon" title="收起">✕</button>
           </div>
           <div id="convPreviewMeta" class="muted"></div>
           <div id="convPreviewBody" class="preview-box conv-preview-box"></div>
         </div>
 
-        <!-- Diverged Threads Alert & One-Click Merge Card (auto-hidden when clean) -->
-        <div id="divergedConvCard" class="card conv-diverged-card hidden">
-          <div class="card-head">
-            <h2>检测到分叉对话 · 可一键合并续聊</h2>
-            <span class="badge badge-warn" id="divergedConvCount">0 组</span>
-          </div>
-          <p class="hint">同一主题对话在多台电脑分别继续推进后，系统通过血缘追踪自动识别分叉。合并续聊会去重保留 1 份共同背景、分目录落盘文档，并在新会话首轮由模型综合决策（0 额外后台 Token）。</p>
-          <div id="divergedConvList" class="conv-list"></div>
-        </div>
-
-        <!-- Synced Remote Handoffs Ready to Resume -->
+        <!-- Card 1: Receive from Other Devices -->
         <div class="card">
           <div class="card-head">
-            <h2>待接续的跨机对话</h2>
-            <div class="conv-head-actions">
-              <button id="btnMergeSelectedPreview" class="btn btn-ghost btn-xs hidden" type="button">合并预览</button>
-              <button id="btnMergeSelected" class="btn btn-primary btn-xs hidden" type="button">合并选中 (0)</button>
-              <span class="muted" id="syncedConvCount">0 条</span>
-            </div>
+            <h2>1. 接收来自其他电脑的对话</h2>
+            <span class="muted" id="syncedConvCount">0 条待接续</span>
           </div>
-          <p class="hint">仅展示尚未在本机接续（或源端有新进度）的跨机交接包；完成接续后自动归入下方折叠区，防止重复接续。勾选任意 2 条以上可手动合并续聊。</p>
+          <p class="hint">选择目标工作区并一键接续；已接续的对话会自动收起至下方折叠区防重复（源端有新进度时再提醒）。</p>
           <div id="syncedConvList" class="conv-list"></div>
 
           <details id="archivedConvWrap" class="conv-archived-wrap hidden">
-            <summary id="archivedConvSummary">已接续 / 已归档 / 本机导出（0 条）</summary>
+            <summary id="archivedConvSummary">已接续 / 已忽略 / 本机分享（0 条）</summary>
             <div id="archivedConvList" class="conv-list conv-archived-list"></div>
           </details>
         </div>
 
-        <!-- Local Conversations to Select for Sync -->
+        <!-- Card 2: Share Local Conversations -->
         <div class="card">
           <div class="card-head">
-            <h2>勾选本机对话纳入同步</h2>
+            <h2>2. 分享本机对话到云端</h2>
             <span class="muted" id="localConvCount">0 条</span>
           </div>
-          <p class="hint">默认不自动上传旧对话，仅同步你明确勾选的活跃会话；取消勾选后下次同步自动清理远端包。</p>
+          <p class="hint">勾选本机需要带走的对话后点击上方「立即同步」；取消勾选仅撤回本机自己分享的包，绝不影响其他电脑。</p>
           <div id="localConvList" class="conv-list"></div>
         </div>
       </section>

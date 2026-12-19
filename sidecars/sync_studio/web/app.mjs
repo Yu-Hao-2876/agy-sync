@@ -12,7 +12,6 @@ const state = {
   conflictChoices: {},
   busy: false,
   openAutoSyncTriggered: false,
-  mergeSelectedIds: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -988,6 +987,10 @@ function bindEvents() {
   });
 
   // Conversation Migration Tab
+  $('btnConvSyncNow').addEventListener('click', async () => {
+    await runSync('bidirectional');
+    await loadConversationsPanel();
+  });
   $('btnConvRefresh').addEventListener('click', () => loadConversationsPanel({ force: true }));
   $('btnCloseConvPreview').addEventListener('click', () => $('convPreviewCard').classList.add('hidden'));
   $('convSearchInput').addEventListener('input', () => renderConversationsPanel());
@@ -1063,75 +1066,13 @@ function bindEvents() {
     }
   };
 
-  const handleMergeCheckboxChange = (e) => {
-    if (!e.target.matches('input[data-merge-pick]')) return;
-    const id = e.target.dataset.mergePick;
-    if (e.target.checked) state.mergeSelectedIds.add(id);
-    else state.mergeSelectedIds.delete(id);
-    updateMergeSelectedButtons();
-  };
-
   $('syncedConvList').addEventListener('click', (e) => handleSyncedListClick($('syncedConvList'), e));
-  $('syncedConvList').addEventListener('change', handleMergeCheckboxChange);
   $('archivedConvList').addEventListener('click', (e) => handleSyncedListClick($('archivedConvList'), e));
-  $('archivedConvList').addEventListener('change', handleMergeCheckboxChange);
-
-  $('btnMergeSelectedPreview').addEventListener('click', async () => {
-    const ids = [...state.mergeSelectedIds];
-    if (ids.length < 2) return;
-    await previewMergedHandoff(ids);
-  });
-
-  $('btnMergeSelected').addEventListener('click', async () => {
-    const ids = [...state.mergeSelectedIds];
-    if (ids.length < 2) return;
-    const canCreate = Boolean(state.conversationsData?.canCreateConversation);
-    await triggerMergedResume(ids, { mode: canCreate ? 'create' : 'copy-only' });
-  });
-
-  $('divergedConvList').addEventListener('click', async (e) => {
-    const rootPreview = e.target.dataset?.mergeThreadPreview;
-    const rootResume = e.target.dataset?.mergeThreadResume;
-    const rootCopy = e.target.dataset?.mergeThreadCopy;
-    const rootKey = rootPreview || rootResume || rootCopy;
-    if (!rootKey) return;
-    const thread = (state.conversationsData?.divergedThreads || []).find((t) => t.threadRootId === rootKey);
-    if (!thread || thread.branchIds.length < 2) return;
-    const sel = $('divergedConvList').querySelector(`select[data-merge-project-for="${rootKey}"]`);
-    const projectId = sel ? sel.value : '';
-    if (rootPreview) {
-      await previewMergedHandoff(thread.branchIds, { projectId });
-    } else {
-      await triggerMergedResume(thread.branchIds, {
-        projectId,
-        mode: rootCopy ? 'copy-only' : 'create',
-      });
-    }
-  });
-}
-
-function updateMergeSelectedButtons() {
-  const n = state.mergeSelectedIds.size;
-  const btn = $('btnMergeSelected');
-  const btnPrev = $('btnMergeSelectedPreview');
-  if (!btn || !btnPrev) return;
-  if (n >= 2) {
-    btn.classList.remove('hidden');
-    btnPrev.classList.remove('hidden');
-    btn.textContent = `合并选中 (${n})`;
-  } else {
-    btn.classList.add('hidden');
-    btnPrev.classList.add('hidden');
-  }
 }
 
 async function loadConversationsPanel() {
   try {
     state.conversationsData = await apiPost('/api/conversations/list', {});
-    const validIds = new Set((state.conversationsData.syncedHandoffs || []).map((h) => h.conversationId));
-    for (const id of [...state.mergeSelectedIds]) {
-      if (!validIds.has(id)) state.mergeSelectedIds.delete(id);
-    }
     renderConversationsPanel();
   } catch (err) {
     showBanner('err', `加载对话列表失败：${err.message}`);
@@ -1154,9 +1095,6 @@ function renderSyncedHandoffCard(h, { projects, canCreateConversation, isArchive
     h.stepsTotal > 0 ? `<span class="badge badge-info">进度 ${h.stepsDone}/${h.stepsTotal}</span>` : '';
   const artBadge =
     h.artifactNames?.length > 0 ? `<span class="badge badge-ok">文档 ${h.artifactNames.length}</span>` : '';
-  const divergedBadge = h.isDivergedBranch
-    ? `<span class="badge badge-warn">分叉分支</span>`
-    : '';
 
   let statusBadge = '';
   let statusNote = '';
@@ -1169,33 +1107,23 @@ function renderSyncedHandoffCard(h, { projects, canCreateConversation, isArchive
   } else if (h.resumeStatus === 'resumed') {
     statusBadge = `<span class="badge badge-ok">本机已接续</span>`;
     if (h.resumedInfo?.resumedAt) {
-      const modeLabel = h.resumedInfo.mode === 'merge' || h.resumedInfo.mode === 'merge-copy'
-        ? '已合并为'
-        : h.resumedInfo.mode === 'copy-only'
-          ? '已复制交接词'
-          : '已接续为';
+      const modeLabel = h.resumedInfo.mode === 'copy-only' ? '已复制精简指令' : '已接续为';
       const titleSuffix = h.resumedInfo.localTitle ? `「${escapeHtml(h.resumedInfo.localTitle)}」` : '';
       statusNote = `<div class="conv-status-note">${modeLabel}${titleSuffix} · ${escapeHtml(formatTime(h.resumedInfo.resumedAt))}</div>`;
-    }
-  } else if (h.resumeStatus === 'superseded') {
-    statusBadge = `<span class="badge badge-muted">已有更新接力版</span>`;
-    if (h.supersededBy) {
-      statusNote = `<div class="conv-status-note">已被「${escapeHtml(h.supersededBy.title)}」（${escapeHtml(h.supersededBy.sourceDeviceLabel || '设备')}）快进取代</div>`;
     }
   } else if (h.resumeStatus === 'dismissed') {
     statusBadge = `<span class="badge badge-muted">已忽略</span>`;
   } else if (h.resumeStatus === 'local-origin') {
-    statusBadge = `<span class="badge badge-muted">本机导出</span>`;
+    statusBadge = `<span class="badge badge-muted">本机分享</span>`;
   }
 
   const projOptions = buildProjectSelectOptions(projects, h.matchedProject);
-  const checkedAttr = state.mergeSelectedIds.has(h.conversationId) ? 'checked' : '';
   const resumeBtnText =
     h.resumeStatus === 'updated'
       ? '更新接续'
       : isArchived
         ? '再次接续'
-        : '一键无缝续聊';
+        : '一键接续';
   const itemClasses = [
     'conv-item',
     h.resumeStatus === 'updated' ? 'conv-item-updated' : '',
@@ -1207,29 +1135,24 @@ function renderSyncedHandoffCard(h, { projects, canCreateConversation, isArchive
   return `
     <div class="${itemClasses}">
       <div class="conv-row-top">
-        <label class="conv-check-wrap" title="勾选 2 条以上可手动合并续聊">
-          <input type="checkbox" data-merge-pick="${escapeHtml(h.conversationId)}" ${checkedAttr} />
-          <div>
-            <div class="conv-title">${escapeHtml(h.title)}</div>
-            <div class="conv-meta">
-              ${statusBadge}
-              ${divergedBadge}
-              <span>来源：${escapeHtml(h.sourceDeviceLabel || '设备')}</span>
-              ${h.projectName ? `<span>工作区：${escapeHtml(h.projectName)}${h.gitBranch ? ` (${escapeHtml(h.gitBranch)})` : ''}</span>` : ''}
-              <span>${h.stepCount || 0} 步</span>
-              <span>~${h.estimatedTokens} Token</span>
-              <span>${escapeHtml(formatTime(h.exportedAt))}</span>
-              ${stepBadge}
-              ${artBadge}
-            </div>
-            ${statusNote}
+        <div class="conv-info-main">
+          <div class="conv-title">${escapeHtml(h.title)}</div>
+          <div class="conv-meta">
+            ${statusBadge}
+            <span>来源：${escapeHtml(h.sourceDeviceLabel || '设备')}</span>
+            ${h.projectName ? `<span>原工作区：${escapeHtml(h.projectName)}${h.gitBranch ? ` (${escapeHtml(h.gitBranch)})` : ''}</span>` : ''}
+            <span>${h.stepCount || 0} 步</span>
+            <span>${escapeHtml(formatTime(h.exportedAt))}</span>
+            ${stepBadge}
+            ${artBadge}
           </div>
-        </label>
+          ${statusNote}
+        </div>
         <div class="conv-top-btns">
-          <button class="btn btn-ghost btn-xs" data-synced-preview="${escapeHtml(h.conversationId)}">摘要</button>
+          <button class="btn btn-ghost btn-xs" data-synced-preview="${escapeHtml(h.conversationId)}">简报</button>
           ${
             !isArchived
-              ? `<button class="btn btn-ghost btn-xs" data-synced-dismiss="${escapeHtml(h.conversationId)}" title="移入折叠区，不再提示">忽略</button>`
+              ? `<button class="btn btn-ghost btn-xs" data-synced-dismiss="${escapeHtml(h.conversationId)}" title="收起至折叠区，不再提示">忽略</button>`
               : h.resumeStatus === 'dismissed'
                 ? `<button class="btn btn-ghost btn-xs" data-synced-restore="${escapeHtml(h.conversationId)}">恢复</button>`
                 : ''
@@ -1243,7 +1166,7 @@ function renderSyncedHandoffCard(h, { projects, canCreateConversation, isArchive
             ? `<button class="btn ${isArchived ? 'btn-ghost' : 'btn-primary'} btn-xs" data-synced-resume="${escapeHtml(h.conversationId)}">${resumeBtnText}</button>`
             : ''
         }
-        <button class="btn btn-ghost btn-xs" data-synced-copy="${escapeHtml(h.conversationId)}">复制交接词</button>
+        <button class="btn btn-ghost btn-xs" data-synced-copy="${escapeHtml(h.conversationId)}">复制精简指令</button>
       </div>
     </div>
   `;
@@ -1257,68 +1180,16 @@ function renderConversationsPanel() {
 
   const synced = data.syncedHandoffs || [];
   const projects = data.localProjects || [];
-  const diverged = data.divergedThreads || [];
-
-  // 1. Diverged threads alert & one-click merge section
-  const divergedCard = $('divergedConvCard');
-  const divergedListEl = $('divergedConvList');
-  if (diverged.length === 0) {
-    divergedCard.classList.add('hidden');
-    divergedListEl.innerHTML = '';
-  } else {
-    divergedCard.classList.remove('hidden');
-    $('divergedConvCount').textContent = `${diverged.length} 组`;
-    divergedListEl.innerHTML = diverged
-      .map((t) => {
-        const projOptions = buildProjectSelectOptions(projects, t.matchedProject);
-        const branchRows = t.branches
-          .map(
-            (b, idx) => `
-              <div class="conv-branch-row">
-                <span class="badge ${b.isFromCurrentDevice ? 'badge-info' : 'badge-warn'}">分支 ${idx + 1}</span>
-                <span class="conv-branch-title">${escapeHtml(b.title)}</span>
-                <span class="muted">${escapeHtml(b.sourceDeviceLabel || '设备')} · ${b.stepCount || 0} 步${b.gitBranch ? ` · ${escapeHtml(b.gitBranch)}` : ''}</span>
-              </div>
-            `,
-          )
-          .join('');
-        return `
-          <div class="conv-item conv-item-diverged">
-            <div class="conv-row-top">
-              <div>
-                <div class="conv-title">分叉主题：${escapeHtml(t.title)}</div>
-                <div class="conv-meta"><span>共 ${t.branchCount} 个独立推进分支</span></div>
-              </div>
-              <button class="btn btn-ghost btn-xs" data-merge-thread-preview="${escapeHtml(t.threadRootId)}">合并预览</button>
-            </div>
-            <div class="conv-branch-list">${branchRows}</div>
-            <div class="conv-resume-bar">
-              <select class="select" data-merge-project-for="${escapeHtml(t.threadRootId)}">${projOptions}</select>
-              ${
-                data.canCreateConversation
-                  ? `<button class="btn btn-primary btn-xs" data-merge-thread-resume="${escapeHtml(t.threadRootId)}">一键合并续聊 [合]</button>`
-                  : ''
-              }
-              <button class="btn btn-ghost btn-xs" data-merge-thread-copy="${escapeHtml(t.threadRootId)}">复制合并交接词</button>
-            </div>
-          </div>
-        `;
-      })
-      .join('');
-  }
-
-  // 2. Split synced handoffs into Actionable vs. Archived/Resumed/Local-Origin
   const actionable = synced.filter((h) => h.actionable);
   const archived = synced.filter((h) => !h.actionable);
   $('syncedConvCount').textContent = `${actionable.length} 条待接续`;
-  updateMergeSelectedButtons();
 
   const syncedEl = $('syncedConvList');
   if (actionable.length === 0) {
     syncedEl.innerHTML =
       archived.length > 0
-        ? '<p class="hint">当前没有待接续的新跨机对话，已接续或本机导出的交接包已收纳到下方折叠区。</p>'
-        : '<p class="hint">暂无已同步的跨机对话交接包。在另一台电脑勾选对话并点击「一键同步」后，在这里即可一键无缝续聊。</p>';
+        ? '<p class="hint">当前没有待接续的新跨机对话，已接续或本机分享的记录已收纳至下方折叠区。</p>'
+        : '<p class="hint">暂无来自其他电脑的对话。在另一台电脑勾选对话并点击「立即同步」后，在这里即可一键接续。</p>';
   } else {
     syncedEl.innerHTML = actionable
       .map((h) =>
@@ -1338,7 +1209,7 @@ function renderConversationsPanel() {
     archivedEl.innerHTML = '';
   } else {
     archivedWrap.classList.remove('hidden');
-    $('archivedConvSummary').textContent = `已接续 / 已归档 / 本机导出（${archived.length} 条）`;
+    $('archivedConvSummary').textContent = `已接续 / 已忽略 / 本机分享（${archived.length} 条）`;
     archivedEl.innerHTML = archived
       .map((h) =>
         renderSyncedHandoffCard(h, {
@@ -1446,21 +1317,22 @@ async function triggerConversationResume(conversationId, { projectId = '', mode 
       mode,
     });
     const out = res.result;
+    const tokenNote = out.promptTokens ? `首轮仅 ~${out.promptTokens} Token，` : '';
     if (out.created) {
       showBanner(
         'ok',
-        `已成功创建衔接会话「${out.title}」！请直接切到左侧对话列表继续无缝推进（已落盘 ${out.artifactPaths?.length || 0} 份交接文档，该项已归入下方已接续区）。`,
+        `已创建衔接会话「${out.title}」（${tokenNote}完整 HANDOFF.md 已落盘），请切到左侧对话列表继续推进。`,
       );
     } else {
       try {
         await navigator.clipboard.writeText(out.prompt);
-        showBanner('ok', `已将结构化交接报文复制到剪贴板（并落盘 ${out.artifactPaths?.length || 0} 份文档），直接粘贴到新对话即可无缝接续！`);
+        showBanner('ok', `已复制超精简交接指令（${tokenNote}完整 HANDOFF.md 已落盘），直接粘贴到新对话即可！`);
       } catch {
         $('convPreviewCard').classList.remove('hidden');
-        $('convPreviewTitle').textContent = '结构化交接报文（请全选复制）';
-        $('convPreviewMeta').textContent = `已落盘 ${out.artifactPaths?.length || 0} 份交接文档`;
+        $('convPreviewTitle').textContent = '精简交接指令（请全选复制）';
+        $('convPreviewMeta').textContent = `${tokenNote}完整 HANDOFF.md 已落盘`;
         $('convPreviewBody').textContent = out.prompt;
-        showBanner('info', '已在下方展示交接报文，请直接复制使用。');
+        showBanner('info', '已在下方展示精简交接指令，请直接复制使用。');
       }
     }
     await loadConversationsPanel();
@@ -1473,69 +1345,9 @@ async function toggleConversationDismiss(conversationId, dismissed) {
   try {
     await apiPost('/api/conversations/dismiss', { conversationId, dismissed });
     await loadConversationsPanel();
-    showBanner('info', dismissed ? '已将该对话移入折叠区（源端有新进度时会自动再提醒）' : '已恢复到待接续列表');
+    showBanner('info', dismissed ? '已收起至折叠区（源端有新进度时会自动再提醒）' : '已恢复到待接续列表');
   } catch (err) {
     showBanner('err', `更新状态失败：${err.message}`);
-  }
-}
-
-async function previewMergedHandoff(conversationIds, { projectId = '' } = {}) {
-  try {
-    showBanner('info', '正在生成多分支合并交接预览（0 LLM 耗费）...');
-    const res = await apiPost('/api/conversations/merge-preview', { conversationIds, projectId });
-    const out = res.result;
-    const overlapCount = out.overlappingFiles?.length || 0;
-    $('convPreviewCard').classList.remove('hidden');
-    $('convPreviewTitle').textContent = `合并交接预览：${out.title}`;
-    $('convPreviewMeta').textContent =
-      `汇流 ${out.branchCount} 个分支 · 估算 ~${out.estimatedTokens || 0} Token` +
-      (overlapCount > 0 ? ` · ⚠ ${overlapCount} 个跨分支重叠修改文件` : ' · 无文件修改重叠');
-    $('convPreviewBody').textContent = out.prompt || '';
-    hideBanner();
-  } catch (err) {
-    showBanner('err', `生成合并预览失败：${err.message}`);
-  }
-}
-
-async function triggerMergedResume(conversationIds, { projectId = '', mode = 'create' } = {}) {
-  try {
-    showBanner(
-      'info',
-      mode === 'create'
-        ? `正在将 ${conversationIds.length} 个分支合并为统一衔接对话 [合]...`
-        : '正在落盘各分支文档并生成合并交接词...',
-    );
-    const res = await apiPost('/api/conversations/merge-resume', {
-      conversationIds,
-      projectId,
-      mode,
-    });
-    const out = res.result;
-    state.mergeSelectedIds.clear();
-    if (out.created) {
-      const ovHint =
-        out.overlappingFiles?.length > 0
-          ? `（检测到 ${out.overlappingFiles.length} 个重叠修改文件，已在首轮提示核对）`
-          : '';
-      showBanner(
-        'ok',
-        `已成功创建合并会话「${out.title}」${ovHint}！请切到左侧对话列表继续推进（已分目录落盘 ${out.artifactPaths?.length || 0} 份文档）。`,
-      );
-    } else {
-      try {
-        await navigator.clipboard.writeText(out.prompt);
-        showBanner('ok', `已将 ${out.branchCount} 分支合并交接词复制到剪贴板（分目录落盘 ${out.artifactPaths?.length || 0} 份文档）！`);
-      } catch {
-        $('convPreviewCard').classList.remove('hidden');
-        $('convPreviewTitle').textContent = `合并交接报文：${out.title}（请全选复制）`;
-        $('convPreviewMeta').textContent = `汇流 ${out.branchCount} 分支 · 已落盘 ${out.artifactPaths?.length || 0} 份文档`;
-        $('convPreviewBody').textContent = out.prompt;
-        showBanner('info', '已在下方展示合并交接报文，请直接复制使用。');
-      }
-    }
-    await loadConversationsPanel();
-  } catch (err) {
-    showBanner('err', `合并续聊失败：${err.message}`);
   }
 }
 

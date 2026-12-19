@@ -185,7 +185,9 @@ export async function planSync({
         remoteManifest.enabledModules.includes(moduleId)
       ) {
         const resChoice = resolutions[logicalPath];
-        if (resChoice === 'keep-local') {
+        if (local.isRemoteCache) {
+          actions.push({ type: 'delete-local', logicalPath, moduleId, size: local.size, reason: 'remote-owner-revoked' });
+        } else if (resChoice === 'keep-local') {
           actions.push({ type: 'push', logicalPath, moduleId, size: local.size, reason: 'resolved-keep-local' });
         } else if (resChoice === 'take-remote') {
           actions.push({ type: 'delete-local', logicalPath, moduleId, size: local.size, reason: 'resolved-delete-local' });

@@ -4,12 +4,11 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { normalizeHomePathsInText } from './path-normalizer.mjs';
 import { checkPathBlocked, sanitizeTextSecrets } from './secret-guard.mjs';
-import { getLocalConversationLineage } from './conversation-lineage.mjs';
 
 export const HANDOFF_FORMAT = 'agy-conversation-handoff-v1';
 export const SAFE_CONV_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{3,127}$/;
 
-const HANDOFF_PROMPT_PREFIX_RE = /^#\s*跨设备(?:分叉)?对话(?:无缝|合并)交接/;
+const HANDOFF_PROMPT_PREFIX_RE = /^#\s*跨设备(?:分叉)?对话(?:无缝|合并)?交接/;
 
 function isHandoffBootstrapPrompt(text) {
   return typeof text === 'string' && HANDOFF_PROMPT_PREFIX_RE.test(text.trimStart());
@@ -735,7 +734,6 @@ export async function buildConversationHandoff({
 
   // Use deterministic source timestamp so unchanged conversations keep a stable SHA-256 hash
   const deterministicIso = lastTimestamp || (sourceMtimeMs > 0 ? new Date(sourceMtimeMs).toISOString() : null);
-  const localLineage = getLocalConversationLineage(paths, conversationId);
 
   const payload = {
     schemaVersion: 1,
@@ -745,7 +743,6 @@ export async function buildConversationHandoff({
     sourceDeviceLabel: settings?.deviceLabel || 'Device',
     exportedAt: deterministicIso,
     compactLevel: preset.id,
-    ...(localLineage ? { lineage: localLineage } : {}),
     metadata: {
       title: sanitizeAndNormalizeText(title, normOpts, redactionCounter),
       tags: ann.tags,

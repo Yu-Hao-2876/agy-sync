@@ -803,6 +803,11 @@ input::placeholder {
   max-height: 280px;
 }
 
+.conv-info-main {
+  flex: 1;
+  min-width: 0;
+}
+
 .conv-head-actions {
   display: flex;
   align-items: center;
@@ -828,36 +833,6 @@ input::placeholder {
 
 .conv-item-archived {
   opacity: 0.82;
-}
-
-.conv-diverged-card {
-  border-color: rgba(251, 191, 36, 0.5);
-}
-
-.conv-item-diverged {
-  border-color: rgba(251, 191, 36, 0.35);
-}
-
-.conv-branch-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.conv-branch-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-}
-
-.conv-branch-title {
-  font-weight: 500;
-  color: var(--as-fg);
 }
 
 .conv-archived-wrap {

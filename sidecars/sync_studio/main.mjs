@@ -46,10 +46,9 @@ import {
   listLocalProjects,
   matchLocalProject,
   resumeConversation,
-  mergeAndResumeConversations,
 } from '../../src/core/conversation-resume.mjs';
 import {
-  analyzeSyncedHandoffs,
+  classifySyncedHandoffs,
   loadResumeHistory,
   setSourceDismissed,
 } from '../../src/core/conversation-lineage.mjs';
@@ -736,14 +735,13 @@ export function createSyncController(opts = {}) {
         const resumeHistory = loadResumeHistory(paths);
         const selectedSet = new Set(settings.selectedConversationIds || []);
 
-        const analysis = analyzeSyncedHandoffs({
+        const classified = classifySyncedHandoffs({
           syncedHandoffs,
-          localConversations,
           settings,
           resumeHistory,
         });
 
-        const remoteItems = analysis.items.map((item) => {
+        const remoteItems = classified.items.map((item) => {
           const h = item.handoff;
           const matched = matchLocalProject(h, localProjects);
           const steps = Array.isArray(h.progress?.steps) ? h.progress.steps : [];
@@ -771,29 +769,7 @@ export function createSyncController(opts = {}) {
             actionable: item.actionable,
             deltaSteps: item.deltaSteps,
             resumedInfo: item.resumedInfo,
-            supersededBy: item.supersededBy,
-            isDivergedBranch: item.isDivergedBranch,
-            threadRootId: item.threadRootId,
-            lineage: item.lineage,
           };
-        });
-
-        const divergedThreads = analysis.divergedThreads.map((t) => {
-          let matchedProject = null;
-          for (const b of t.branches) {
-            const h = loadSyncedConversationHandoff(paths, b.conversationId);
-            if (h) {
-              matchedProject = matchLocalProject(h, localProjects);
-              if (matchedProject) break;
-            }
-          }
-          if (!matchedProject) {
-            const firstProj = t.branches.find((b) => b.projectName)?.projectName;
-            if (firstProj) {
-              matchedProject = matchLocalProject({ workspace: { projectName: firstProj } }, localProjects);
-            }
-          }
-          return { ...t, matchedProject };
         });
 
         const hostEnv = opts.env || process.env;
@@ -812,8 +788,7 @@ export function createSyncController(opts = {}) {
             selected: selectedSet.has(c.conversationId),
           })),
           syncedHandoffs: remoteItems,
-          divergedThreads,
-          counts: analysis.counts,
+          counts: classified.counts,
           localProjects,
           canCreateConversation,
         };
@@ -901,8 +876,8 @@ export function createSyncController(opts = {}) {
         pushLog(
           'info',
           result.created
-            ? `Created resumed conversation "${result.title}" (${result.conversationId || 'ok'})`
-            : `Prepared handoff prompt for "${handoff.metadata?.title || convId}"`,
+            ? `Created resumed conversation "${result.title}" (~${result.promptTokens} tokens, ${result.conversationId || 'ok'})`
+            : `Prepared lean handoff prompt for "${handoff.metadata?.title || convId}" (~${result.promptTokens} tokens)`,
         );
         return { ok: true, result };
       },
@@ -921,82 +896,6 @@ export function createSyncController(opts = {}) {
             : `Restored synced handoff ${convId} to actionable list`,
         );
         return { ok: true, conversationId: convId, dismissed };
-      },
-    ],
-    [
-      '/api/conversations/merge-preview',
-      async (body = {}) => {
-        const settings = loadSettings(paths);
-        const ids = Array.isArray(body.conversationIds)
-          ? [...new Set(body.conversationIds.map((x) => String(x || '').trim()).filter(Boolean))]
-          : [];
-        if (ids.length < 2) {
-          throw new Error('合并预览至少需要选择 2 条对话。');
-        }
-        const compactLevel = body.compactLevel || settings.conversationCompactLevel || 'balanced';
-        const handoffs = [];
-        for (const id of ids) {
-          let h = loadSyncedConversationHandoff(paths, id);
-          if (!h) {
-            h = await buildConversationHandoff({
-              paths,
-              settings,
-              conversationId: id,
-              compactLevel,
-            });
-          }
-          if (h) handoffs.push(h);
-        }
-        const result = await mergeAndResumeConversations({
-          paths,
-          env: opts.env || process.env,
-          handoffs,
-          projectId: body.projectId ? String(body.projectId) : '',
-          mode: 'preview',
-        });
-        return { ok: true, result };
-      },
-    ],
-    [
-      '/api/conversations/merge-resume',
-      async (body = {}) => {
-        const settings = loadSettings(paths);
-        const ids = Array.isArray(body.conversationIds)
-          ? [...new Set(body.conversationIds.map((x) => String(x || '').trim()).filter(Boolean))]
-          : [];
-        if (ids.length < 2) {
-          throw new Error('合并续聊至少需要选择 2 条对话。');
-        }
-        const compactLevel = body.compactLevel || settings.conversationCompactLevel || 'balanced';
-        const handoffs = [];
-        for (const id of ids) {
-          let h = loadSyncedConversationHandoff(paths, id);
-          if (!h) {
-            h = await buildConversationHandoff({
-              paths,
-              settings,
-              conversationId: id,
-              compactLevel,
-            });
-          }
-          if (h) handoffs.push(h);
-        }
-        const result = await mergeAndResumeConversations({
-          paths,
-          env: opts.env || process.env,
-          handoffs,
-          projectId: body.projectId ? String(body.projectId) : '',
-          model: body.model ? String(body.model) : 'flash',
-          mode: body.mode === 'copy-only' ? 'copy-only' : 'create',
-          fetchImpl: opts.fetchImpl || globalThis.fetch,
-        });
-        pushLog(
-          'info',
-          result.created
-            ? `Created merged conversation "${result.title}" from ${result.branchCount} branches (${result.conversationId || 'ok'})`
-            : `Prepared merge-handoff prompt from ${result.branchCount} branches`,
-        );
-        return { ok: true, result };
       },
     ],
   ]);

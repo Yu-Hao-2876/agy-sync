@@ -87,7 +87,10 @@ export const conversationsModule = {
       : [];
     const compactLevel = ctx.settings?.conversationCompactLevel || 'balanced';
     const syncedDir = getSyncedDir(ctx);
+    const currentDeviceId = String(ctx.settings?.deviceId || '');
+    const emittedIds = new Set();
 
+    // 1. Collect conversations explicitly selected on this device
     for (const convId of selectedIds) {
       const logicalPath = `${MODULE_ID}/${convId}.handoff.json`;
       const brainConvDir = path.join(ctx.paths.antigravityDir, 'brain', convId);
@@ -121,6 +124,7 @@ export const conversationsModule = {
           });
         }
 
+        emittedIds.add(convId);
         files.push({
           logicalPath,
           moduleId: MODULE_ID,
@@ -132,6 +136,48 @@ export const conversationsModule = {
         });
       } catch (err) {
         skipped.push({ logicalPath, reason: `compact-error:${err.message}` });
+      }
+    }
+
+    // 2. Ownership isolation: ALWAYS preserve synced handoffs originating from OTHER devices
+    // so Device B never accidentally deletes Device A's shared conversations during bidirectional sync.
+    // Only the originating device can revoke/delete its own shared handoff by unchecking it.
+    if (fs.existsSync(syncedDir)) {
+      let cachedEntries = [];
+      try {
+        cachedEntries = fs.readdirSync(syncedDir, { withFileTypes: true });
+      } catch {
+        cachedEntries = [];
+      }
+      for (const entry of cachedEntries) {
+        if (!entry.isFile() || !entry.name.endsWith('.handoff.json')) continue;
+        const convId = entry.name.slice(0, -'.handoff.json'.length);
+        if (!isSafeConversationId(convId) || emittedIds.has(convId)) continue;
+        const absPath = path.join(syncedDir, entry.name);
+        let rawContent;
+        let doc;
+        try {
+          rawContent = fs.readFileSync(absPath);
+          doc = JSON.parse(rawContent.toString('utf8'));
+        } catch {
+          continue;
+        }
+        if (!doc || doc.format !== HANDOFF_FORMAT) continue;
+        // Skip handoffs owned by this device (if unchecked above, they should be revoked cleanly)
+        if (currentDeviceId && doc.sourceDeviceId === currentDeviceId) continue;
+
+        const logicalPath = `${MODULE_ID}/${convId}.handoff.json`;
+        emittedIds.add(convId);
+        files.push({
+          logicalPath,
+          moduleId: MODULE_ID,
+          content: rawContent,
+          hash: sha256Buffer(rawContent),
+          size: rawContent.length,
+          kind: 'json',
+          absPath,
+          isRemoteCache: true,
+        });
       }
     }
 
