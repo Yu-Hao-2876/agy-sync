@@ -6,7 +6,7 @@ import { expandHomePathsInText } from './path-normalizer.mjs';
 import { resolveInside } from './paths.mjs';
 import { estimateTokens, isSafeConversationId } from './conversation-compactor.mjs';
 import { sanitizeTextSecrets } from './secret-guard.mjs';
-import { recordResumedSource } from './conversation-lineage.mjs';
+import { recordResumedSource, stripRelayPrefix } from './conversation-lineage.mjs';
 
 function uriToFsPath(uri) {
   if (!uri || typeof uri !== 'string') return '';
@@ -376,7 +376,8 @@ export async function resumeConversation({
   const lsAddr = String(env?.ANTIGRAVITY_LS_ADDRESS || '').trim();
   const csrfToken = String(env?.ANTIGRAVITY_CSRF_TOKEN || '').trim();
   const rawTitle = String(handoff?.metadata?.title || 'Migrated Session').trim();
-  const resumeTitle = rawTitle.startsWith('[续]') ? rawTitle : `[续] ${rawTitle}`;
+  const cleanBase = stripRelayPrefix(rawTitle) || 'Migrated Session';
+  const resumeTitle = `[续] ${cleanBase}`;
 
   if (mode === 'copy-only' || !lsAddr || !csrfToken) {
     if (!skipRecordHistory) {

@@ -857,6 +857,39 @@ input::placeholder {
   margin-top: 8px;
 }
 
+.conv-selected-wrap {
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(96, 165, 250, 0.08);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.conv-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--as-fg);
+}
+
+.conv-item-selected {
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
+.conv-filter-bar {
+  margin-top: 2px;
+}
+
+.conv-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+
 /* Auto-Sync Settings Controls */
 .settings-divider {
   height: 1px;

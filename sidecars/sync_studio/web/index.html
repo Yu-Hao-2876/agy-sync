@@ -134,27 +134,21 @@
       <section id="tab-conversations" class="tab-panel">
         <div class="card">
           <div class="card-head">
-            <h2>跨机对话迁移（极简省 Token）</h2>
+            <h2>跨机对话迁移（单接力棒 · 省 Token）</h2>
             <div class="conv-head-actions">
               <button id="btnConvSyncNow" class="btn btn-primary btn-xs" type="button">立即同步</button>
               <button id="btnConvRefresh" class="btn btn-ghost btn-xs" type="button">刷新</button>
             </div>
           </div>
-          <p class="hint">每台电脑各自勾选要分享的对话，互不覆盖删除；接续时将详细摘要落盘为本地 <code>HANDOFF.md</code>，首轮仅发送 ~200 Token 精简指针供按需查阅。</p>
-          <div class="grid-2">
-            <label class="field">
-              <span>简报详细度（存入 HANDOFF.md）</span>
-              <select id="convCompactSelect" class="select">
-                <option value="ultra">精简 (~1K)</option>
-                <option value="balanced" selected>均衡推荐 (~2.5K)</option>
-                <option value="detailed">详细 (~5K)</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>筛选本机对话</span>
-              <input id="convSearchInput" type="text" placeholder="按标题或工作区名搜索..." />
-            </label>
-          </div>
+          <p class="hint">每台电脑各自勾选要分享的对话，互不覆盖删除；接续时将完整简报落盘为 <code>HANDOFF.md</code>，首轮仅发 ~200 Token 指针，并自动将旧版对话交棒退场。</p>
+          <label class="field">
+            <span>简报详细度（存入 HANDOFF.md）</span>
+            <select id="convCompactSelect" class="select">
+              <option value="ultra">精简 (~1K)</option>
+              <option value="balanced" selected>均衡推荐 (~2.5K)</option>
+              <option value="detailed">详细 (~5K)</option>
+            </select>
+          </label>
         </div>
 
         <!-- Preview Drawer Card -->
@@ -173,11 +167,11 @@
             <h2>1. 接收来自其他电脑的对话</h2>
             <span class="muted" id="syncedConvCount">0 条待接续</span>
           </div>
-          <p class="hint">选择目标工作区并一键接续；已接续的对话会自动收起至下方折叠区防重复（源端有新进度时再提醒）。</p>
+          <p class="hint">只展示最新一棒的未接续对话；接续完成后自动归入下方折叠区，并自动取消本机被取代旧版的分享勾选。</p>
           <div id="syncedConvList" class="conv-list"></div>
 
           <details id="archivedConvWrap" class="conv-archived-wrap hidden">
-            <summary id="archivedConvSummary">已接续 / 已忽略 / 本机分享（0 条）</summary>
+            <summary id="archivedConvSummary">已接续 / 已交棒 / 本机分享（0 条）</summary>
             <div id="archivedConvList" class="conv-list conv-archived-list"></div>
           </details>
         </div>
@@ -188,8 +182,35 @@
             <h2>2. 分享本机对话到云端</h2>
             <span class="muted" id="localConvCount">0 条</span>
           </div>
-          <p class="hint">勾选本机需要带走的对话后点击上方「立即同步」；取消勾选仅撤回本机自己分享的包，绝不影响其他电脑。</p>
+          <p class="hint">已勾选的对话置顶管理；取消勾选仅撤回本机自己分享的包，绝不影响其他电脑。</p>
+
+          <!-- Pinned Active Shared Conversations -->
+          <div id="selectedConvWrap" class="conv-selected-wrap hidden">
+            <div class="conv-subhead">
+              <span>当前正在云端分享</span>
+              <span class="badge badge-info" id="selectedConvBadge">0 条</span>
+            </div>
+            <div id="selectedConvList" class="conv-list"></div>
+          </div>
+
+          <!-- Filter bar for unselected local conversations -->
+          <div class="grid-2 conv-filter-bar">
+            <label class="field">
+              <span>按工作区筛选</span>
+              <select id="convWorkspaceFilter" class="select">
+                <option value="">全部工作区</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>搜索标题 / 工作区</span>
+              <input id="convSearchInput" type="text" placeholder="输入关键词快速过滤..." />
+            </label>
+          </div>
+
           <div id="localConvList" class="conv-list"></div>
+          <div id="localConvMoreWrap" class="conv-more-wrap hidden">
+            <button id="btnLocalConvToggleAll" class="btn btn-ghost btn-xs" type="button">展开全部对话</button>
+          </div>
         </div>
       </section>
 

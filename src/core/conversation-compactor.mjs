@@ -4,6 +4,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { normalizeHomePathsInText } from './path-normalizer.mjs';
 import { checkPathBlocked, sanitizeTextSecrets } from './secret-guard.mjs';
+import { getLocalRelayMeta } from './conversation-lineage.mjs';
 
 export const HANDOFF_FORMAT = 'agy-conversation-handoff-v1';
 export const SAFE_CONV_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{3,127}$/;
@@ -734,6 +735,7 @@ export async function buildConversationHandoff({
 
   // Use deterministic source timestamp so unchanged conversations keep a stable SHA-256 hash
   const deterministicIso = lastTimestamp || (sourceMtimeMs > 0 ? new Date(sourceMtimeMs).toISOString() : null);
+  const localRelay = getLocalRelayMeta(paths, conversationId);
 
   const payload = {
     schemaVersion: 1,
@@ -743,6 +745,7 @@ export async function buildConversationHandoff({
     sourceDeviceLabel: settings?.deviceLabel || 'Device',
     exportedAt: deterministicIso,
     compactLevel: preset.id,
+    ...(localRelay ? { relay: localRelay } : {}),
     metadata: {
       title: sanitizeAndNormalizeText(title, normOpts, redactionCounter),
       tags: ann.tags,

@@ -12,6 +12,7 @@ const state = {
   conflictChoices: {},
   busy: false,
   openAutoSyncTriggered: false,
+  showAllLocalConvs: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -993,7 +994,18 @@ function bindEvents() {
   });
   $('btnConvRefresh').addEventListener('click', () => loadConversationsPanel({ force: true }));
   $('btnCloseConvPreview').addEventListener('click', () => $('convPreviewCard').classList.add('hidden'));
-  $('convSearchInput').addEventListener('input', () => renderConversationsPanel());
+  $('convSearchInput').addEventListener('input', () => {
+    state.showAllLocalConvs = false;
+    renderConversationsPanel();
+  });
+  $('convWorkspaceFilter').addEventListener('change', () => {
+    state.showAllLocalConvs = false;
+    renderConversationsPanel();
+  });
+  $('btnLocalConvToggleAll').addEventListener('click', () => {
+    state.showAllLocalConvs = !state.showAllLocalConvs;
+    renderConversationsPanel();
+  });
 
   $('convCompactSelect').addEventListener('change', async (e) => {
     try {
@@ -1011,10 +1023,17 @@ function bindEvents() {
     }
   });
 
-  $('localConvList').addEventListener('change', async (e) => {
-    if (!e.target.matches('input[data-conv-select]')) return;
-    const convId = e.target.dataset.convSelect;
-    const checked = e.target.checked;
+  const updateLocalSelection = async (convId, checked) => {
+    const item = (state.conversationsData?.localConversations || []).find((c) => c.conversationId === convId);
+    if (checked && item?.relayRole === 'retired') {
+      const ok = window.confirm(
+        `该对话已交棒给更新的接力会话（${item.supersededByTitle || '更新接力'}），重新分享旧版本可能造成进度倒退。确定仍要勾选分享吗？`,
+      );
+      if (!ok) {
+        renderConversationsPanel();
+        return;
+      }
+    }
     const current = new Set(state.conversationsData?.selectedConversationIds || []);
     if (checked) current.add(convId);
     else current.delete(convId);
@@ -1023,25 +1042,41 @@ function bindEvents() {
       const res = await apiPost('/api/conversations/select', { selectedConversationIds: nextIds });
       if (state.conversationsData) {
         state.conversationsData.selectedConversationIds = nextIds;
-        for (const item of state.conversationsData.localConversations || []) {
-          item.selected = current.has(item.conversationId);
+        for (const c of state.conversationsData.localConversations || []) {
+          c.selected = current.has(c.conversationId);
         }
       }
       if (res.localDirty && state.bootstrap) {
         state.bootstrap.localDirty = res.localDirty;
         renderDirtyReminder(res.settings || state.bootstrap.settings, res.localDirty);
       }
-      showBanner('info', checked ? '已勾选该对话纳入下次同步（点顶部「一键同步」即刻上传）' : '已移出同步列表');
+      renderConversationsPanel();
+      showBanner('info', checked ? '已加入云端分享（点击上方「立即同步」即可上传）' : '已移出云端分享（同步后自动清理云端旧包）');
     } catch (err) {
-      e.target.checked = !checked;
+      renderConversationsPanel();
       showBanner('err', `保存选择失败：${err.message}`);
     }
+  };
+
+  $('localConvList').addEventListener('change', async (e) => {
+    if (!e.target.matches('input[data-conv-select]')) return;
+    await updateLocalSelection(e.target.dataset.convSelect, e.target.checked);
   });
 
   $('localConvList').addEventListener('click', async (e) => {
     const previewId = e.target.dataset?.convPreview;
     if (previewId) {
       await previewConversationHandoff(previewId, 'local');
+    }
+  });
+
+  $('selectedConvList').addEventListener('click', async (e) => {
+    const previewId = e.target.dataset?.convPreview;
+    const removeId = e.target.dataset?.convRemove;
+    if (previewId) {
+      await previewConversationHandoff(previewId, 'local');
+    } else if (removeId) {
+      await updateLocalSelection(removeId, false);
     }
   });
 
@@ -1111,11 +1146,21 @@ function renderSyncedHandoffCard(h, { projects, canCreateConversation, isArchive
       const titleSuffix = h.resumedInfo.localTitle ? `「${escapeHtml(h.resumedInfo.localTitle)}」` : '';
       statusNote = `<div class="conv-status-note">${modeLabel}${titleSuffix} · ${escapeHtml(formatTime(h.resumedInfo.resumedAt))}</div>`;
     }
+  } else if (h.resumeStatus === 'superseded') {
+    statusBadge = `<span class="badge badge-muted">已有更新接力</span>`;
+    if (h.supersededBy) {
+      statusNote = `<div class="conv-status-note">已被「${escapeHtml(h.supersededBy.title)}」（${escapeHtml(h.supersededBy.sourceDeviceLabel || '设备')}）接替，无需重复拉回</div>`;
+    }
   } else if (h.resumeStatus === 'dismissed') {
     statusBadge = `<span class="badge badge-muted">已忽略</span>`;
   } else if (h.resumeStatus === 'local-origin') {
     statusBadge = `<span class="badge badge-muted">本机分享</span>`;
   }
+
+  const genBadge =
+    h.relayGeneration && h.relayGeneration > 1
+      ? `<span class="badge badge-info">第 ${h.relayGeneration} 棒</span>`
+      : '';
 
   const projOptions = buildProjectSelectOptions(projects, h.matchedProject);
   const resumeBtnText =
@@ -1139,6 +1184,7 @@ function renderSyncedHandoffCard(h, { projects, canCreateConversation, isArchive
           <div class="conv-title">${escapeHtml(h.title)}</div>
           <div class="conv-meta">
             ${statusBadge}
+            ${genBadge}
             <span>来源：${escapeHtml(h.sourceDeviceLabel || '设备')}</span>
             ${h.projectName ? `<span>原工作区：${escapeHtml(h.projectName)}${h.gitBranch ? ` (${escapeHtml(h.gitBranch)})` : ''}</span>` : ''}
             <span>${h.stepCount || 0} 步</span>
@@ -1209,7 +1255,7 @@ function renderConversationsPanel() {
     archivedEl.innerHTML = '';
   } else {
     archivedWrap.classList.remove('hidden');
-    $('archivedConvSummary').textContent = `已接续 / 已忽略 / 本机分享（${archived.length} 条）`;
+    $('archivedConvSummary').textContent = `已接续 / 已交棒 / 本机分享（${archived.length} 条）`;
     archivedEl.innerHTML = archived
       .map((h) =>
         renderSyncedHandoffCard(h, {
@@ -1221,46 +1267,147 @@ function renderConversationsPanel() {
       .join('');
   }
 
+  // Populate workspace filter select while preserving current selection
+  const wsSel = $('convWorkspaceFilter');
+  const prevWs = wsSel.value;
+  const workspaces = data.localWorkspaces || [];
+  wsSel.innerHTML = [
+    '<option value="">全部工作区</option>',
+    ...workspaces.map((w) => `<option value="${escapeHtml(w)}">${escapeHtml(w)}</option>`),
+    '<option value="__none__">（未绑定工作区）</option>',
+  ].join('');
+  if (prevWs && [...wsSel.options].some((o) => o.value === prevWs)) {
+    wsSel.value = prevWs;
+  }
+
+  const allLocals = data.localConversations || [];
+  const selectedLocals = allLocals.filter((c) => c.selected);
+  const selectedWrap = $('selectedConvWrap');
+  const selectedEl = $('selectedConvList');
+  if (selectedLocals.length === 0) {
+    selectedWrap.classList.add('hidden');
+    selectedEl.innerHTML = '';
+  } else {
+    selectedWrap.classList.remove('hidden');
+    $('selectedConvBadge').textContent = `${selectedLocals.length} 条`;
+    selectedEl.innerHTML = selectedLocals
+      .map((c) => {
+        const roleBadge =
+          c.relayRole === 'latest'
+            ? `<span class="badge badge-ok">最新接力 · 第 ${c.relayGeneration || 2} 棒</span>`
+            : c.relayRole === 'retired'
+              ? `<span class="badge badge-warn">已交棒（建议移出）</span>`
+              : '';
+        return `
+          <div class="conv-item conv-item-selected">
+            <div class="conv-row-top">
+              <div class="conv-info-main">
+                <div class="conv-title">${escapeHtml(c.title)}</div>
+                <div class="conv-meta">
+                  ${roleBadge}
+                  ${c.projectName ? `<span>工作区：${escapeHtml(c.projectName)}</span>` : ''}
+                  <span>${c.stepCount} 步</span>
+                  <span>${escapeHtml(formatTime(c.updatedAt))}</span>
+                </div>
+              </div>
+              <div class="conv-top-btns">
+                <button class="btn btn-ghost btn-xs" data-conv-preview="${escapeHtml(c.conversationId)}">简报</button>
+                <button class="btn btn-ghost btn-xs" data-conv-remove="${escapeHtml(c.conversationId)}">移出</button>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  const wsFilter = wsSel.value;
   const query = ($('convSearchInput')?.value || '').trim().toLowerCase();
-  const locals = (data.localConversations || []).filter((c) => {
-    if (!query) return true;
-    return (
-      String(c.title || '').toLowerCase().includes(query) ||
-      String(c.projectName || '').toLowerCase().includes(query)
-    );
+  const unselectedFiltered = allLocals
+    .filter((c) => !c.selected)
+    .filter((c) => {
+      if (wsFilter === '__none__') {
+        if (String(c.projectName || '').trim()) return false;
+      } else if (wsFilter) {
+        if (String(c.projectName || '').trim() !== wsFilter) return false;
+      }
+      if (!query) return true;
+      return (
+        String(c.title || '').toLowerCase().includes(query) ||
+        String(c.projectName || '').toLowerCase().includes(query)
+      );
+    });
+
+  // Sort unselected: active/latest first, retired older batons sunk to bottom
+  unselectedFiltered.sort((a, b) => {
+    const rankA = a.relayRole === 'retired' ? 2 : a.relayRole === 'latest' ? 0 : 1;
+    const rankB = b.relayRole === 'retired' ? 2 : b.relayRole === 'latest' ? 0 : 1;
+    if (rankA !== rankB) return rankA - rankB;
+    return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
   });
-  $('localConvCount').textContent = `${locals.length} 条（已选 ${(data.selectedConversationIds || []).length}）`;
+
+  $('localConvCount').textContent = `已选 ${selectedLocals.length} / 共 ${allLocals.length} 条`;
+
+  const DEFAULT_VISIBLE = 8;
+  const displayList = state.showAllLocalConvs
+    ? unselectedFiltered
+    : unselectedFiltered.slice(0, DEFAULT_VISIBLE);
 
   const localEl = $('localConvList');
-  if (locals.length === 0) {
-    localEl.innerHTML = '<p class="hint">未找到匹配的本机对话。</p>';
+  if (displayList.length === 0) {
+    localEl.innerHTML =
+      selectedLocals.length > 0 && !query && !wsFilter
+        ? '<p class="hint">本机其他对话已全部勾选或无更多记录。</p>'
+        : '<p class="hint">当前筛选条件下没有未勾选的本机对话。</p>';
   } else {
-    localEl.innerHTML = locals
-      .slice(0, 40)
+    localEl.innerHTML = displayList
       .map((c) => {
         const sizeLabel = c.rawTranscriptBytes > 0 ? `原始 ${formatBytes(c.rawTranscriptBytes)}` : '';
+        const roleBadge =
+          c.relayRole === 'latest'
+            ? `<span class="badge badge-ok">最新接力 · 第 ${c.relayGeneration || 2} 棒</span>`
+            : c.relayRole === 'retired'
+              ? `<span class="badge badge-muted">已交棒</span>`
+              : '';
+        const retiredNote =
+          c.relayRole === 'retired' && c.supersededByTitle
+            ? `<div class="conv-status-note">已交棒给「${escapeHtml(c.supersededByTitle)}」，通常无需再分享此旧对话</div>`
+            : '';
         return `
-          <div class="conv-item">
+          <div class="conv-item ${c.relayRole === 'retired' ? 'conv-item-archived' : ''}">
             <div class="conv-row-top">
               <label class="conv-check-wrap">
-                <input type="checkbox" data-conv-select="${escapeHtml(c.conversationId)}" ${c.selected ? 'checked' : ''} />
+                <input type="checkbox" data-conv-select="${escapeHtml(c.conversationId)}" />
                 <div>
                   <div class="conv-title">${escapeHtml(c.title)}</div>
                   <div class="conv-meta">
+                    ${roleBadge}
                     ${c.projectName ? `<span>工作区：${escapeHtml(c.projectName)}</span>` : ''}
                     <span>${c.stepCount} 步</span>
                     ${sizeLabel ? `<span>${sizeLabel}</span>` : ''}
                     ${c.artifactCount > 0 ? `<span class="badge badge-muted">${c.artifactCount} 份文档</span>` : ''}
                     <span>${escapeHtml(formatTime(c.updatedAt))}</span>
                   </div>
+                  ${retiredNote}
                 </div>
               </label>
-              <button class="btn btn-ghost btn-xs" data-conv-preview="${escapeHtml(c.conversationId)}">Compact 预览</button>
+              <button class="btn btn-ghost btn-xs" data-conv-preview="${escapeHtml(c.conversationId)}">简报</button>
             </div>
           </div>
         `;
       })
       .join('');
+  }
+
+  const moreWrap = $('localConvMoreWrap');
+  const moreBtn = $('btnLocalConvToggleAll');
+  if (unselectedFiltered.length > DEFAULT_VISIBLE) {
+    moreWrap.classList.remove('hidden');
+    moreBtn.textContent = state.showAllLocalConvs
+      ? `收起（仅显示最近 ${DEFAULT_VISIBLE} 条）`
+      : `展开全部 ${unselectedFiltered.length} 条对话`;
+  } else {
+    moreWrap.classList.add('hidden');
   }
 }
 
@@ -1317,22 +1464,30 @@ async function triggerConversationResume(conversationId, { projectId = '', mode 
       mode,
     });
     const out = res.result;
+    if (res.localDirty && state.bootstrap) {
+      state.bootstrap.localDirty = res.localDirty;
+      renderDirtyReminder(res.settings || state.bootstrap.settings, res.localDirty);
+    }
     const tokenNote = out.promptTokens ? `首轮仅 ~${out.promptTokens} Token，` : '';
+    const retireNote =
+      res.retiredSelections?.count > 0
+        ? `；已自动将旧版「${res.retiredSelections.titles.join('、')}」移出云端分享，下次同步自动清理旧包`
+        : '';
     if (out.created) {
       showBanner(
         'ok',
-        `已创建衔接会话「${out.title}」（${tokenNote}完整 HANDOFF.md 已落盘），请切到左侧对话列表继续推进。`,
+        `已创建衔接会话「${out.title}」（${tokenNote}完整 HANDOFF.md 已落盘）${retireNote}。`,
       );
     } else {
       try {
         await navigator.clipboard.writeText(out.prompt);
-        showBanner('ok', `已复制超精简交接指令（${tokenNote}完整 HANDOFF.md 已落盘），直接粘贴到新对话即可！`);
+        showBanner('ok', `已复制超精简交接指令（${tokenNote}完整 HANDOFF.md 已落盘）${retireNote}！`);
       } catch {
         $('convPreviewCard').classList.remove('hidden');
         $('convPreviewTitle').textContent = '精简交接指令（请全选复制）';
         $('convPreviewMeta').textContent = `${tokenNote}完整 HANDOFF.md 已落盘`;
         $('convPreviewBody').textContent = out.prompt;
-        showBanner('info', '已在下方展示精简交接指令，请直接复制使用。');
+        showBanner('info', `已在下方展示精简交接指令${retireNote}。`);
       }
     }
     await loadConversationsPanel();

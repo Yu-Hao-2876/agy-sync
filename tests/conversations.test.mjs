@@ -523,3 +523,133 @@ test('conversation resume ledger: hides completed handoff, resurfaces remote upd
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('single relay baton lifecycle: prevents duplicate [续] prefixes, supersedes stale batons, and auto-retires old local shares on return', async () => {
+  const root = makeTempDir('agy-sync-conv-relay-');
+  try {
+    const cloudDir = path.join(root, 'Cloud');
+    fs.mkdirSync(cloudDir, { recursive: true });
+
+    const conv1 = 'conv-relay-gen1-001';
+    const conv2 = 'conv-relay-gen2-002';
+    const conv3 = 'conv-relay-gen3-003';
+
+    const { paths: pathsA } = seedConversationFixture(path.join(root, 'OfficeLaptop'), { convId: conv1 });
+    const pathsB = resolveAgyPaths({
+      homeDir: path.join(root, 'HomeDesktop'),
+      dataDir: path.join(root, 'HomeDesktop', '.sync-data'),
+    });
+
+    // 1. Office laptop selects conv1 and pushes to cloud
+    const settingsA = updateSettings(pathsA, { deviceLabel: 'Office-Laptop', selectedConversationIds: [conv1] });
+    const profA = upsertProfile(pathsA, { name: 'Cloud', type: 'folder', config: { dirPath: cloudDir, slotName: 'slot' } });
+    const tA = createTransport(getProfileWithCredentials(pathsA, profA.id), { gitWorkspacesDir: pathsA.gitWorkspacesDir });
+    await executeSync({ paths: pathsA, settings: settingsA, profile: profA, transport: tA });
+
+    // 2. Home desktop pulls conv1 and resumes -> creates conv2 (Gen 2)
+    const settingsB0 = updateSettings(pathsB, { deviceLabel: 'Home-Desktop' });
+    const profB = upsertProfile(pathsB, { name: 'Cloud', type: 'folder', config: { dirPath: cloudDir, slotName: 'slot' } });
+    const tB = createTransport(getProfileWithCredentials(pathsB, profB.id), { gitWorkspacesDir: pathsB.gitWorkspacesDir });
+    await executeSync({ paths: pathsB, settings: settingsB0, profile: profB, transport: tB });
+
+    const handoff1OnB = loadSyncedConversationHandoff(pathsB, conv1);
+    const resB = await resumeConversation({
+      paths: pathsB,
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:19999', ANTIGRAVITY_CSRF_TOKEN: 'tok-b' },
+      handoff: handoff1OnB,
+      mode: 'create',
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        async json() {
+          return { conversation: { conversationId: conv2 } };
+        },
+      }),
+    });
+    assert.equal(resB.title, '[续] Demo Feature Migration');
+
+    // Seed conv2 transcript on Home desktop and push back to cloud
+    const brainB2 = path.join(pathsB.antigravityDir, 'brain', conv2);
+    fs.mkdirSync(path.join(brainB2, '.system_generated', 'logs'), { recursive: true });
+    fs.mkdirSync(path.join(pathsB.antigravityDir, 'annotations'), { recursive: true });
+    fs.writeFileSync(path.join(pathsB.antigravityDir, 'annotations', `${conv2}.pbtxt`), 'title: "[续] Demo Feature Migration"\n', 'utf8');
+    fs.writeFileSync(
+      path.join(brainB2, '.system_generated', 'logs', 'transcript.jsonl'),
+      `${JSON.stringify({
+        step_index: 5,
+        type: 'USER_INPUT',
+        source: 'USER_EXPLICIT',
+        created_at: '2026-12-19T12:00:00Z',
+        content: 'Continue optimization on desktop',
+      })}\n`,
+      'utf8',
+    );
+    const settingsB = updateSettings(pathsB, { selectedConversationIds: [conv2] });
+    await executeSync({ paths: pathsB, settings: settingsB, profile: profB, transport: tB });
+
+    // Verify stale baton suppression from a third device perspective when both conv1 and conv2 exist in cloud
+    const pathsC = resolveAgyPaths({ homeDir: path.join(root, 'PeerC'), dataDir: path.join(root, 'PeerC', '.sync-data') });
+    const settingsC = loadSettings(pathsC);
+    const profC = upsertProfile(pathsC, { name: 'Cloud', type: 'folder', config: { dirPath: cloudDir, slotName: 'slot' } });
+    const tC = createTransport(getProfileWithCredentials(pathsC, profC.id), { gitWorkspacesDir: pathsC.gitWorkspacesDir });
+    await executeSync({ paths: pathsC, settings: settingsC, profile: profC, transport: tC });
+    const cView = classifySyncedHandoffs({
+      syncedHandoffs: listSyncedConversationHandoffs(pathsC),
+      settings: settingsC,
+      resumeHistory: loadResumeHistory(pathsC),
+    });
+    assert.equal(cView.counts.actionable, 1, 'Only the latest baton conv2 should be actionable');
+    assert.equal(cView.items.find((i) => i.handoff.conversationId === conv2)?.resumeStatus, 'pending');
+    assert.equal(cView.items.find((i) => i.handoff.conversationId === conv1)?.resumeStatus, 'superseded');
+
+    // 3. Office laptop pulls conv2 (while still having old conv1 checked in selectedConversationIds!)
+    await executeSync({ paths: pathsA, settings: settingsA, profile: profA, transport: tA });
+    const apiA = createSyncController({
+      homeDir: pathsA.homeDir,
+      dataDir: pathsA.dataDir,
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:19999', ANTIGRAVITY_CSRF_TOKEN: 'tok-a' },
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        async json() {
+          return { conversation: { conversationId: conv3 } };
+        },
+      }),
+    });
+    try {
+      const listBefore = await apiA.dispatchPost('/api/conversations/list', {});
+      assert.equal(listBefore.status, 200);
+      assert.ok(listBefore.json.localWorkspaces.includes('DemoRepo'));
+      const conv1LocalBefore = listBefore.json.localConversations.find((c) => c.conversationId === conv1);
+      assert.equal(conv1LocalBefore?.relayRole, 'retired', 'Old conv1 should already show as retired once newer relay conv2 arrives');
+
+      // Office laptop resumes conv2 -> creates conv3 without stacked [续] prefixes AND auto-unchecks old conv1
+      const resumeA = await apiA.dispatchPost('/api/conversations/resume', {
+        conversationId: conv2,
+        mode: 'create',
+      });
+      assert.equal(resumeA.status, 200);
+      assert.equal(resumeA.json.result.title, '[续] Demo Feature Migration', 'Must never stack [续] [续] prefixes');
+      assert.equal(resumeA.json.retiredSelections.count, 1, 'Old conv1 must be auto-unchecked from selectedConversationIds');
+      assert.ok(!resumeA.json.settings.selectedConversationIds.includes(conv1));
+
+      // Verify after conv3 exists locally, conv3 is annotated as latest Gen 3 and conv1 as retired
+      const brainA3 = path.join(pathsA.antigravityDir, 'brain', conv3);
+      fs.mkdirSync(path.join(brainA3, '.system_generated', 'logs'), { recursive: true });
+      fs.writeFileSync(path.join(pathsA.antigravityDir, 'annotations', `${conv3}.pbtxt`), 'title: "[续] Demo Feature Migration"\n', 'utf8');
+      fs.writeFileSync(path.join(brainA3, '.system_generated', 'logs', 'transcript.jsonl'), '{}\n', 'utf8');
+
+      const listAfter = await apiA.dispatchPost('/api/conversations/list', {});
+      const conv3Local = listAfter.json.localConversations.find((c) => c.conversationId === conv3);
+      const conv1LocalAfter = listAfter.json.localConversations.find((c) => c.conversationId === conv1);
+      assert.equal(conv3Local?.relayRole, 'latest');
+      assert.equal(conv3Local?.relayGeneration, 3);
+      assert.equal(conv1LocalAfter?.relayRole, 'retired');
+      assert.equal(conv1LocalAfter?.selected, false);
+    } finally {
+      apiA.dispose();
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

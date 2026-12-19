@@ -48,8 +48,10 @@ import {
   resumeConversation,
 } from '../../src/core/conversation-resume.mjs';
 import {
+  annotateLocalConversations,
   classifySyncedHandoffs,
   loadResumeHistory,
+  retireSupersededLocalConversations,
   setSourceDismissed,
 } from '../../src/core/conversation-lineage.mjs';
 import {
@@ -741,6 +743,17 @@ export function createSyncController(opts = {}) {
           resumeHistory,
         });
 
+        const annotatedLocals = annotateLocalConversations({
+          localConversations,
+          resumeHistory,
+          syncedHandoffs,
+          settings,
+        });
+
+        const localWorkspaces = [
+          ...new Set(annotatedLocals.map((c) => String(c.projectName || '').trim()).filter(Boolean)),
+        ].sort((a, b) => a.localeCompare(b));
+
         const remoteItems = classified.items.map((item) => {
           const h = item.handoff;
           const matched = matchLocalProject(h, localProjects);
@@ -768,6 +781,8 @@ export function createSyncController(opts = {}) {
             resumeStatus: item.resumeStatus,
             actionable: item.actionable,
             deltaSteps: item.deltaSteps,
+            relayGeneration: item.relayGeneration || 1,
+            supersededBy: item.supersededBy || null,
             resumedInfo: item.resumedInfo,
           };
         });
@@ -783,10 +798,11 @@ export function createSyncController(opts = {}) {
           compactLevel: settings.conversationCompactLevel || 'balanced',
           compactPresets: Object.values(COMPACT_PRESETS),
           selectedConversationIds: [...selectedSet],
-          localConversations: localConversations.map((c) => ({
+          localConversations: annotatedLocals.map((c) => ({
             ...c,
             selected: selectedSet.has(c.conversationId),
           })),
+          localWorkspaces,
           syncedHandoffs: remoteItems,
           counts: classified.counts,
           localProjects,
@@ -873,13 +889,53 @@ export function createSyncController(opts = {}) {
           mode: body.mode === 'copy-only' ? 'copy-only' : 'create',
           fetchImpl: opts.fetchImpl || globalThis.fetch,
         });
+
+        // Auto-retire older local conversations replaced by this returning relay baton
+        const localConversations = await listLocalConversations({ paths, includeArchived: false });
+        const retire = retireSupersededLocalConversations({
+          paths,
+          handoff,
+          localConversationId: result.conversationId || null,
+          localConversations,
+          selectedConversationIds: settings.selectedConversationIds || [],
+        });
+
+        let updatedSettings = settings;
+        let localDirty = null;
+        if (retire.retiredSelectedIds.length > 0) {
+          updatedSettings = updateSettings(paths, {
+            selectedConversationIds: retire.nextSelectedIds,
+          });
+          const profilesNow = listPublicProfiles(paths);
+          const activeNow = profilesNow.find((p) => p.id === updatedSettings.activeProfileId) || null;
+          localDirty = await computeLocalDirty({
+            paths,
+            settings: updatedSettings,
+            profile: activeNow,
+          });
+          pushLog(
+            'info',
+            `Auto-retired ${retire.retiredSelectedIds.length} superseded shared conversation(s): ${retire.retiredTitles.join(', ')}`,
+          );
+        }
+
         pushLog(
           'info',
           result.created
             ? `Created resumed conversation "${result.title}" (~${result.promptTokens} tokens, ${result.conversationId || 'ok'})`
             : `Prepared lean handoff prompt for "${handoff.metadata?.title || convId}" (~${result.promptTokens} tokens)`,
         );
-        return { ok: true, result };
+        return {
+          ok: true,
+          result,
+          retiredSelections: {
+            count: retire.retiredSelectedIds.length,
+            retiredIds: retire.retiredIds,
+            titles: retire.retiredTitles,
+          },
+          settings: updatedSettings,
+          localDirty,
+        };
       },
     ],
     [
