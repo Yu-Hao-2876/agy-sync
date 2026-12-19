@@ -532,7 +532,7 @@ test('core-rules: syncs GEMINI.md and ~/.gemini/settings.json with path normaliz
   }
 });
 
-test('plugin-configs: collects 7 plugins, ignores secrets/cache, preserves local agy-market githubToken on apply', async () => {
+test('plugin-configs: collects core functional configs only, excludes UI/appearance/window state, and preserves local agy-market githubToken', async () => {
   const { root, ctx } = makeSandbox('agy-sync-pconf-');
   try {
     writeJson(path.join(ctx.paths.memewikiDataDir, 'settings.json'), { level: 68 });
@@ -542,34 +542,48 @@ test('plugin-configs: collects 7 plugins, ignores secrets/cache, preserves local
     writeJson(path.join(ctx.paths.pluginDataDir, 'gemini-empire', 'secrets.json'), { deepseekKey: 'sk-should-not-collect' });
     writeJson(path.join(ctx.paths.pluginDataDir, 'gemini-empire', 'ledger.json'), { tokens: 999 });
 
+    // Purely local UI / appearance / window state that MUST be excluded from sync
     writeJson(path.join(ctx.paths.sidecarDataDir, 'archive-manager', 'archive_manager', 'data', 'meta.json'), { starred: ['c1'] });
     writeJson(path.join(ctx.paths.sidecarDataDir, 'archive-manager', 'archive_manager', 'data', 'preferences.json'), { compact: true });
-
     const prismData = path.join(ctx.paths.sidecarDataDir, 'agy-wallpaper-prism', 'prism_studio', 'data');
     writeJson(path.join(prismData, 'config.json'), { preset: 'crisp' });
     writeJson(path.join(prismData, 'presets', 'obsidian.json'), { blur: 0 });
-    writeJson(path.join(prismData, 'presets', 'cache', 'thumb.json'), { skip: true });
+    writeJson(path.join(ctx.paths.pluginDataDir, 'agy-screen-companion', 'window_prefs.json'), { x: 120, y: 80 });
+    writeJson(path.join(ctx.paths.pluginsDir, 'gemini-neko-cockpit', 'hud_prefs.json'), { opacity: 0.9, patCount: 42 });
 
-    writeJson(path.join(ctx.paths.pluginDataDir, 'agy-screen-companion', 'window_prefs.json'), {
+    writeJson(path.join(ctx.paths.pluginDataDir, 'agy-screen-companion', 'cli_session_settings.json'), {
+      model: 'flash',
       captureDir: `${ctx.paths.homeDir.replace(/\\/g, '/')}/.gemini/captures`,
     });
-    writeJson(path.join(ctx.paths.pluginDataDir, 'agy-screen-companion', 'cli_session_settings.json'), { model: 'flash' });
 
     const marketPrefsPath = path.join(ctx.paths.sidecarDataDir, 'agy-market', 'market_pane', 'data', 'prefs.json');
     writeJson(marketPrefsPath, { track: 'stable', githubToken: 'ghp_localSecretToken1234567890123456' });
-
-    writeJson(path.join(ctx.paths.pluginsDir, 'gemini-neko-cockpit', 'hud_prefs.json'), { opacity: 0.9 });
 
     const mod = getModuleById('plugin-configs');
     const res = await mod.collect(ctx);
     const lPaths = res.files.map((f) => f.logicalPath);
 
-    assert.equal(lPaths.length, 11);
-    assert.ok(lPaths.includes('plugin-configs/agy-wallpaper-prism/presets/obsidian.json'));
-    assert.equal(lPaths.some((p) => p.includes('cache') || p.includes('secrets') || p.includes('ledger')), false);
+    assert.equal(lPaths.length, 5);
+    assert.ok(lPaths.includes('plugin-configs/agy-memewiki/settings.json'));
+    assert.ok(lPaths.includes('plugin-configs/agy-memewiki/custom_terms.json'));
+    assert.ok(lPaths.includes('plugin-configs/gemini-empire/config.json'));
+    assert.ok(lPaths.includes('plugin-configs/agy-screen-companion/cli_session_settings.json'));
+    assert.ok(lPaths.includes('plugin-configs/agy-market/prefs.json'));
+    assert.equal(
+      lPaths.some(
+        (p) =>
+          p.includes('wallpaper-prism') ||
+          p.includes('hud_prefs') ||
+          p.includes('window_prefs') ||
+          p.includes('archive-manager') ||
+          p.includes('secrets') ||
+          p.includes('ledger'),
+      ),
+      false,
+    );
 
     // Check agy-screen-companion {{AGY_HOME}} normalization
-    const scEntry = res.files.find((f) => f.logicalPath === 'plugin-configs/agy-screen-companion/window_prefs.json');
+    const scEntry = res.files.find((f) => f.logicalPath === 'plugin-configs/agy-screen-companion/cli_session_settings.json');
     assert.equal(JSON.parse(scEntry.content.toString('utf8')).captureDir, `${HOME_PLACEHOLDER}/.gemini/captures`);
 
     // Check agy-market githubToken stripped on collect
@@ -585,6 +599,10 @@ test('plugin-configs: collects 7 plugins, ignores secrets/cache, preserves local
     assert.equal(afterLocal.track, 'beta');
     assert.equal(afterLocal.autoCheck, true);
     assert.equal(afterLocal.githubToken, 'ghp_localSecretToken1234567890123456');
+
+    // Legacy excluded UI config coming from an older remote is safely ignored without mutating disk
+    const ignored = await mod.applyFile('plugin-configs/gemini-neko-cockpit/hud_prefs.json', Buffer.from('{}'), ctx);
+    assert.equal(ignored.written, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
