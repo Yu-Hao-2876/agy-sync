@@ -4,9 +4,16 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { normalizeHomePathsInText } from './path-normalizer.mjs';
 import { checkPathBlocked, sanitizeTextSecrets } from './secret-guard.mjs';
+import { getLocalConversationLineage } from './conversation-lineage.mjs';
 
 export const HANDOFF_FORMAT = 'agy-conversation-handoff-v1';
 export const SAFE_CONV_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{3,127}$/;
+
+const HANDOFF_PROMPT_PREFIX_RE = /^#\s*跨设备(?:分叉)?对话(?:无缝|合并)交接/;
+
+function isHandoffBootstrapPrompt(text) {
+  return typeof text === 'string' && HANDOFF_PROMPT_PREFIX_RE.test(text.trimStart());
+}
 
 export const COMPACT_PRESETS = Object.freeze({
   ultra: {
@@ -661,22 +668,39 @@ export async function buildConversationHandoff({
     }
   }
 
-  // Build tiered context: early timeline + high-fidelity recent turns
-  const recentCount = Math.min(preset.recentTurnCount, turns.length);
-  const splitIdx = Math.max(0, turns.length - recentCount);
-  const earlyTurns = turns.slice(0, splitIdx);
-  const recentRaw = turns.slice(splitIdx);
+  // Build tiered context: early timeline + high-fidelity recent turns.
+  // Collapse auto-injected AGY Sync handoff bootstrap prompts once follow-up turns exist
+  // to prevent recursive token bloat across A -> B -> A relays.
+  const hasNonBootstrapTurn = turns.some((t) => !isHandoffBootstrapPrompt(t.user));
+  const cleanedTurns = turns.map((t) => {
+    if (hasNonBootstrapTurn && isHandoffBootstrapPrompt(t.user)) {
+      return {
+        turn: t.turn,
+        user: '[AGY Sync 交接引导上下文（已在血缘父会话中记录，省略重复嵌套）]',
+        assistant: t.assistant,
+        isHandoffBootstrap: true,
+      };
+    }
+    return t;
+  });
+
+  const recentCount = Math.min(preset.recentTurnCount, cleanedTurns.length);
+  const splitIdx = Math.max(0, cleanedTurns.length - recentCount);
+  const earlyTurns = cleanedTurns.slice(0, splitIdx);
+  const recentRaw = cleanedTurns.slice(splitIdx);
 
   const timeline = earlyTurns.slice(-preset.maxTimelineItems).map((t) => ({
     turn: t.turn,
     user: clipText(t.user.replace(/\s+/g, ' '), preset.maxTimelineChars),
     outcome: t.assistant ? clipText(t.assistant.replace(/\s+/g, ' '), preset.maxTimelineChars) : '',
+    ...(t.isHandoffBootstrap ? { isHandoffBootstrap: true } : {}),
   }));
 
   const recentTurns = recentRaw.map((t) => ({
     turn: t.turn,
     user: clipText(t.user, preset.maxUserTurnChars),
     assistant: clipText(t.assistant, preset.maxAssistantTurnChars),
+    ...(t.isHandoffBootstrap ? { isHandoffBootstrap: true } : {}),
   }));
 
   // Collect key top-level Markdown artifacts (strictly bounded & sanitized)
@@ -711,6 +735,7 @@ export async function buildConversationHandoff({
 
   // Use deterministic source timestamp so unchanged conversations keep a stable SHA-256 hash
   const deterministicIso = lastTimestamp || (sourceMtimeMs > 0 ? new Date(sourceMtimeMs).toISOString() : null);
+  const localLineage = getLocalConversationLineage(paths, conversationId);
 
   const payload = {
     schemaVersion: 1,
@@ -720,6 +745,7 @@ export async function buildConversationHandoff({
     sourceDeviceLabel: settings?.deviceLabel || 'Device',
     exportedAt: deterministicIso,
     compactLevel: preset.id,
+    ...(localLineage ? { lineage: localLineage } : {}),
     metadata: {
       title: sanitizeAndNormalizeText(title, normOpts, redactionCounter),
       tags: ann.tags,

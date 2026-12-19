@@ -46,7 +46,13 @@ import {
   listLocalProjects,
   matchLocalProject,
   resumeConversation,
+  mergeAndResumeConversations,
 } from '../../src/core/conversation-resume.mjs';
+import {
+  analyzeSyncedHandoffs,
+  loadResumeHistory,
+  setSourceDismissed,
+} from '../../src/core/conversation-lineage.mjs';
 import {
   listSyncedConversationHandoffs,
   loadSyncedConversationHandoff,
@@ -727,9 +733,18 @@ export function createSyncController(opts = {}) {
         const localConversations = await listLocalConversations({ paths, includeArchived });
         const syncedHandoffs = listSyncedConversationHandoffs(paths);
         const localProjects = listLocalProjects(paths);
+        const resumeHistory = loadResumeHistory(paths);
         const selectedSet = new Set(settings.selectedConversationIds || []);
 
-        const remoteItems = syncedHandoffs.map((h) => {
+        const analysis = analyzeSyncedHandoffs({
+          syncedHandoffs,
+          localConversations,
+          settings,
+          resumeHistory,
+        });
+
+        const remoteItems = analysis.items.map((item) => {
+          const h = item.handoff;
           const matched = matchLocalProject(h, localProjects);
           const steps = Array.isArray(h.progress?.steps) ? h.progress.steps : [];
           const doneSteps = steps.filter((s) => s.status === 'done').length;
@@ -738,7 +753,7 @@ export function createSyncController(opts = {}) {
             title: h.metadata?.title || h.conversationId,
             sourceDeviceId: h.sourceDeviceId,
             sourceDeviceLabel: h.sourceDeviceLabel,
-            isFromCurrentDevice: h.sourceDeviceId === settings.deviceId,
+            isFromCurrentDevice: item.isFromCurrentDevice,
             exportedAt: h.exportedAt,
             compactLevel: h.compactLevel || 'balanced',
             stepCount: h.metadata?.stepCount || 0,
@@ -752,7 +767,33 @@ export function createSyncController(opts = {}) {
             stepsDone: doneSteps,
             artifactNames: (h.artifacts || []).map((a) => a.name),
             matchedProject: matched,
+            resumeStatus: item.resumeStatus,
+            actionable: item.actionable,
+            deltaSteps: item.deltaSteps,
+            resumedInfo: item.resumedInfo,
+            supersededBy: item.supersededBy,
+            isDivergedBranch: item.isDivergedBranch,
+            threadRootId: item.threadRootId,
+            lineage: item.lineage,
           };
+        });
+
+        const divergedThreads = analysis.divergedThreads.map((t) => {
+          let matchedProject = null;
+          for (const b of t.branches) {
+            const h = loadSyncedConversationHandoff(paths, b.conversationId);
+            if (h) {
+              matchedProject = matchLocalProject(h, localProjects);
+              if (matchedProject) break;
+            }
+          }
+          if (!matchedProject) {
+            const firstProj = t.branches.find((b) => b.projectName)?.projectName;
+            if (firstProj) {
+              matchedProject = matchLocalProject({ workspace: { projectName: firstProj } }, localProjects);
+            }
+          }
+          return { ...t, matchedProject };
         });
 
         const hostEnv = opts.env || process.env;
@@ -771,6 +812,8 @@ export function createSyncController(opts = {}) {
             selected: selectedSet.has(c.conversationId),
           })),
           syncedHandoffs: remoteItems,
+          divergedThreads,
+          counts: analysis.counts,
           localProjects,
           canCreateConversation,
         };
@@ -853,12 +896,105 @@ export function createSyncController(opts = {}) {
           projectId: body.projectId ? String(body.projectId) : '',
           model: body.model ? String(body.model) : 'flash',
           mode: body.mode === 'copy-only' ? 'copy-only' : 'create',
+          fetchImpl: opts.fetchImpl || globalThis.fetch,
         });
         pushLog(
           'info',
           result.created
             ? `Created resumed conversation "${result.title}" (${result.conversationId || 'ok'})`
             : `Prepared handoff prompt for "${handoff.metadata?.title || convId}"`,
+        );
+        return { ok: true, result };
+      },
+    ],
+    [
+      '/api/conversations/dismiss',
+      async (body = {}) => {
+        const convId = String(body.conversationId || '').trim();
+        const dismissed = body.dismissed !== false;
+        const handoff = loadSyncedConversationHandoff(paths, convId);
+        setSourceDismissed(paths, { conversationId: convId, dismissed, handoff });
+        pushLog(
+          'info',
+          dismissed
+            ? `Dismissed synced handoff ${convId} on this device`
+            : `Restored synced handoff ${convId} to actionable list`,
+        );
+        return { ok: true, conversationId: convId, dismissed };
+      },
+    ],
+    [
+      '/api/conversations/merge-preview',
+      async (body = {}) => {
+        const settings = loadSettings(paths);
+        const ids = Array.isArray(body.conversationIds)
+          ? [...new Set(body.conversationIds.map((x) => String(x || '').trim()).filter(Boolean))]
+          : [];
+        if (ids.length < 2) {
+          throw new Error('合并预览至少需要选择 2 条对话。');
+        }
+        const compactLevel = body.compactLevel || settings.conversationCompactLevel || 'balanced';
+        const handoffs = [];
+        for (const id of ids) {
+          let h = loadSyncedConversationHandoff(paths, id);
+          if (!h) {
+            h = await buildConversationHandoff({
+              paths,
+              settings,
+              conversationId: id,
+              compactLevel,
+            });
+          }
+          if (h) handoffs.push(h);
+        }
+        const result = await mergeAndResumeConversations({
+          paths,
+          env: opts.env || process.env,
+          handoffs,
+          projectId: body.projectId ? String(body.projectId) : '',
+          mode: 'preview',
+        });
+        return { ok: true, result };
+      },
+    ],
+    [
+      '/api/conversations/merge-resume',
+      async (body = {}) => {
+        const settings = loadSettings(paths);
+        const ids = Array.isArray(body.conversationIds)
+          ? [...new Set(body.conversationIds.map((x) => String(x || '').trim()).filter(Boolean))]
+          : [];
+        if (ids.length < 2) {
+          throw new Error('合并续聊至少需要选择 2 条对话。');
+        }
+        const compactLevel = body.compactLevel || settings.conversationCompactLevel || 'balanced';
+        const handoffs = [];
+        for (const id of ids) {
+          let h = loadSyncedConversationHandoff(paths, id);
+          if (!h) {
+            h = await buildConversationHandoff({
+              paths,
+              settings,
+              conversationId: id,
+              compactLevel,
+            });
+          }
+          if (h) handoffs.push(h);
+        }
+        const result = await mergeAndResumeConversations({
+          paths,
+          env: opts.env || process.env,
+          handoffs,
+          projectId: body.projectId ? String(body.projectId) : '',
+          model: body.model ? String(body.model) : 'flash',
+          mode: body.mode === 'copy-only' ? 'copy-only' : 'create',
+          fetchImpl: opts.fetchImpl || globalThis.fetch,
+        });
+        pushLog(
+          'info',
+          result.created
+            ? `Created merged conversation "${result.title}" from ${result.branchCount} branches (${result.conversationId || 'ok'})`
+            : `Prepared merge-handoff prompt from ${result.branchCount} branches`,
         );
         return { ok: true, result };
       },

@@ -39,6 +39,7 @@ export function resolveAgyPaths(opts = {}) {
     profilesFile: path.join(dataDir, 'profiles.json'),
     credentialsFile: path.join(dataDir, 'local-credentials.json'),
     settingsFile: path.join(dataDir, 'settings.json'),
+    resumeHistoryFile: path.join(dataDir, 'resume-history.json'),
     stateDir: path.join(dataDir, 'states'),
     backupsDir: path.join(dataDir, 'backups'),
     gitWorkspacesDir: path.join(dataDir, 'git-workspaces'),
