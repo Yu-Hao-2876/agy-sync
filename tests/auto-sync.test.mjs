@@ -301,3 +301,41 @@ test('auto-sync scheduler: skips bundle profiles, merges folder profiles, preven
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test('executeSync: prunes ghost ledger entries absent from both local and remote so dirty reminder clears', async () => {
+  const root = makeTempDir('agy-sync-ghost-');
+  try {
+    const cloudDir = path.join(root, 'Cloud');
+    fs.mkdirSync(cloudDir, { recursive: true });
+
+    const paths = seedMachine(path.join(root, 'Home'));
+    const settings = loadSettings(paths);
+    const prof = upsertProfile(paths, { name: 'Cloud', type: 'folder', config: { dirPath: cloudDir, slotName: 'slot' } });
+    const transport = createTransport(getProfileWithCredentials(paths, prof.id), { gitWorkspacesDir: paths.gitWorkspacesDir });
+
+    await executeSync({ paths, settings, profile: prof, transport });
+
+    // Inject a ghost entry into local ledger that exists on neither local nor remote
+    const stateFile = path.join(paths.stateDir, `${prof.id}.json`);
+    const ledger = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    ledger.files['conversations/ghost-1111-2222.handoff.json'] = {
+      hash: 'deadbeef',
+      size: 123,
+      syncedAt: '2026-12-19T00:00:00.000Z',
+    };
+    fs.writeFileSync(stateFile, JSON.stringify(ledger, null, 2), 'utf8');
+
+    const before = await computeLocalDirty({ paths, settings, profile: prof });
+    assert.equal(before.hasChanges, true);
+    assert.equal(before.deleted.length, 1);
+
+    await executeSync({ paths, settings, profile: prof, transport });
+
+    const after = await computeLocalDirty({ paths, settings, profile: prof });
+    assert.equal(after.hasChanges, false);
+    assert.equal(after.total, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

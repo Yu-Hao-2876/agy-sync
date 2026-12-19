@@ -586,6 +586,15 @@ export async function executeSync({
       }
     }
 
+    // Prune stale ledger entries for enabled modules that no longer exist on either side
+    const enabledSet = new Set(scan.enabledIds);
+    for (const logicalPath of Object.keys(nextLedgerFiles)) {
+      const modId = moduleIdFromLogicalPath(logicalPath);
+      if (enabledSet.has(modId) && !scan.files.has(logicalPath) && !nextManifest.files[logicalPath]) {
+        delete nextLedgerFiles[logicalPath];
+      }
+    }
+
     saveSyncState(paths, profile.id, { files: nextLedgerFiles });
     markProfileSynced(paths, profile.id, {
       mode,
